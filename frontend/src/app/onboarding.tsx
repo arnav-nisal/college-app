@@ -15,58 +15,99 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
 
-const DEPARTMENTS = [
-  "CSE",
-  "IT",
-  "ENTC",
-  "Mechanical",
-  "Civil",
-  "AI & DS",
+const SOET_PROGRAMS = [
+  "B.Tech Computer Science & Engineering",
+  "B.Tech CSE (AI & Data Science)",
+  "B.Tech Electronics & Communication",
+  "B.Tech ECE (AI & Machine Learning)",
 ];
 
-const ACADEMIC_YEARS = ["FY", "SY", "TY", "Final"];
+const SOET_YEARS = [
+  "First Year",
+  "Second Year",
+  "Third Year",
+  "Fourth Year",
+];
+
+const SOET_SEMESTER_MAP: Record<string, string[]> = {
+  "First Year": ["Semester 1", "Semester 2"],
+  "Second Year": ["Semester 3", "Semester 4"],
+  "Third Year": ["Semester 5", "Semester 6"],
+  "Fourth Year": ["Semester 7", "Semester 8"],
+};
+
+const SOET_DIVISIONS = ["Div A", "Div B", "Div C", "Div D"];
 
 export default function OnboardingScreen() {
   const { user, updateProfile, signOut } = useAuth();
 
-  const [collegeId, setCollegeId] = useState("");
-  const [department, setDepartment] = useState("");
-  const [academicYear, setAcademicYear] = useState<string | null>("FY");
-  const [division, setDivision] = useState("");
-  const [bio, setBio] = useState("");
+  const extractedPrn =
+    user?.college_id || (user?.email ? user.email.split("@")[0] : "");
+
+  const [program, setProgram] = useState<string>("");
+  const [academicYear, setAcademicYear] = useState<string>("");
+  const [semester, setSemester] = useState<string>("");
+  const [division, setDivision] = useState<string>("");
+  const [bio, setBio] = useState<string>("");
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const availableSemesters = academicYear ? SOET_SEMESTER_MAP[academicYear] || [] : [];
+
+  const handleSelectYear = (yr: string) => {
+    setAcademicYear(yr);
+    if (!SOET_SEMESTER_MAP[yr]?.includes(semester)) {
+      setSemester("");
+    }
+  };
+
+  const completedCount = [
+    Boolean(program),
+    Boolean(academicYear),
+    Boolean(semester),
+    Boolean(division),
+  ].filter(Boolean).length;
+
+  const isFormValid = Boolean(program && academicYear && semester && division);
+
   const handleSubmit = async () => {
     setErrorMessage(null);
 
-    const trimmedId = collegeId.trim();
-    if (!trimmedId || trimmedId.length < 2) {
-      setErrorMessage("Please enter a valid PRN or College ID (min 2 characters).");
+    if (!program) {
+      setErrorMessage("Please select your academic program.");
       return;
     }
-
-    if (!department) {
-      setErrorMessage("Please select your academic department.");
+    if (!academicYear) {
+      setErrorMessage("Please select your academic year.");
+      return;
+    }
+    if (!semester) {
+      setErrorMessage("Please select your current semester.");
+      return;
+    }
+    if (!division) {
+      setErrorMessage("Please select your class division.");
       return;
     }
 
     setIsSubmitting(true);
     try {
       await updateProfile({
-        college_id: trimmedId,
-        department,
-        academic_year: academicYear || undefined,
-        division: division.trim() || undefined,
+        college_id: extractedPrn || undefined,
+        program,
+        department: "School of Engineering & Technology (SOET)",
+        academic_year: academicYear,
+        semester,
+        division,
         bio: bio.trim() || undefined,
       });
-      // Route gate in _layout will automatically route to /(tabs)
+      // Route gate in _layout automatically transitions to /(tabs)
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         if (err.status === 409) {
           setErrorMessage(
-            "This College ID / PRN is already registered to another account. Please verify your ID."
+            "This College ID / PRN is already registered to another account. Please contact campus admin."
           );
           return;
         }
@@ -99,10 +140,17 @@ export default function OnboardingScreen() {
             <View style={styles.iconCircle}>
               <Ionicons name="sparkles" size={28} color="#38BDF8" />
             </View>
-            <Text style={styles.title}>Complete Your Profile</Text>
+            <Text style={styles.title}>Student Academic Setup</Text>
             <Text style={styles.subtitle}>
-              Set up your academic credentials for the DESPU campus network
+              Verify your credentials and select your academic division for DES Pune University.
             </Text>
+
+            {/* Completion Indicator */}
+            <View style={styles.progressPill}>
+              <Text style={styles.progressPillText}>
+                {completedCount} of 4 required steps completed
+              </Text>
+            </View>
           </View>
 
           {/* Error Banner */}
@@ -120,98 +168,96 @@ export default function OnboardingScreen() {
             </View>
           )}
 
-          {/* Form Fields */}
+          {/* Verified PRN Card */}
+          <View style={styles.verifiedCard}>
+            <View style={styles.verifiedTopRow}>
+              <View style={styles.verifiedBadge}>
+                <Ionicons name="shield-checkmark" size={14} color="#10B981" />
+                <Text style={styles.verifiedBadgeText}>Verified PRN</Text>
+              </View>
+              <Text style={styles.lockNotice}>Bound to @despu.edu.in</Text>
+            </View>
+
+            <View style={styles.prnDisplayRow}>
+              <Ionicons name="id-card" size={26} color="#38BDF8" />
+              <View style={styles.prnTextGroup}>
+                <Text style={styles.prnLabel}>Permanent Registration Number</Text>
+                <Text style={styles.prnValue}>{extractedPrn || "Auto-Parsed PRN"}</Text>
+              </View>
+            </View>
+
+            <View style={styles.studentMetaRow}>
+              <Text style={styles.studentMetaName}>{user?.full_name}</Text>
+              <Text style={styles.studentMetaEmail}> • {user?.email}</Text>
+            </View>
+          </View>
+
+          {/* Dynamic Selection Form */}
           <View style={styles.form}>
-            {/* Full Name & Email Pre-filled */}
-            <View style={styles.readOnlyCard}>
-              <View style={styles.readOnlyRow}>
-                <Ionicons name="person-circle-outline" size={20} color="#38BDF8" />
-                <View style={styles.readOnlyTextGroup}>
-                  <Text style={styles.readOnlyLabel}>Google Account Name</Text>
-                  <Text style={styles.readOnlyValue}>
-                    {user?.full_name || "Verified Student"}
-                  </Text>
-                </View>
+            {/* Academic Program */}
+            <View style={styles.fieldGroup}>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>SOET Academic Program</Text>
+                <Text style={styles.requiredStar}>*</Text>
               </View>
-              <View style={styles.readOnlyDivider} />
-              <View style={styles.readOnlyRow}>
-                <Ionicons name="mail-outline" size={20} color="#38BDF8" />
-                <View style={styles.readOnlyTextGroup}>
-                  <Text style={styles.readOnlyLabel}>Institutional Email</Text>
-                  <Text style={styles.readOnlyValue}>{user?.email}</Text>
-                </View>
-              </View>
-            </View>
-
-            {/* College ID / PRN */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>
-                College ID / PRN <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. PRN2024001 or EMP1029"
-                placeholderTextColor="#64748B"
-                value={collegeId}
-                onChangeText={setCollegeId}
-                autoCapitalize="characters"
-                autoCorrect={false}
-              />
-              <Text style={styles.inputHint}>
-                Permanent Registration Number for students or Staff ID
-              </Text>
-            </View>
-
-            {/* Department Selector */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>
-                Department <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <View style={styles.chipGrid}>
-                {DEPARTMENTS.map((dept) => {
-                  const isSelected = department === dept;
+              <View style={styles.optionColumn}>
+                {SOET_PROGRAMS.map((prog) => {
+                  const selected = program === prog;
                   return (
                     <Pressable
-                      key={dept}
+                      key={prog}
                       style={[
-                        styles.chip,
-                        isSelected && styles.chipSelected,
+                        styles.programCard,
+                        selected && styles.optionCardSelected,
                       ]}
-                      onPress={() => setDepartment(dept)}
+                      onPress={() => setProgram(prog)}
                     >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          isSelected && styles.chipTextSelected,
-                        ]}
-                      >
-                        {dept}
-                      </Text>
+                      <View style={styles.programCardContent}>
+                        <Text
+                          style={[
+                            styles.programCardTitle,
+                            selected && styles.optionTextSelected,
+                          ]}
+                        >
+                          {prog}
+                        </Text>
+                        <Text style={styles.programDepartment}>
+                          School of Engineering & Technology
+                        </Text>
+                      </View>
+                      <Ionicons
+                        name={selected ? "checkmark-circle" : "ellipse-outline"}
+                        size={20}
+                        color={selected ? "#38BDF8" : "#475569"}
+                      />
                     </Pressable>
                   );
                 })}
               </View>
             </View>
 
-            {/* Academic Year Selector */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Academic Year</Text>
-              <View style={styles.chipRow}>
-                {ACADEMIC_YEARS.map((yr) => {
-                  const isSelected = academicYear === yr;
+            {/* Academic Year */}
+            <View style={styles.fieldGroup}>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Academic Year</Text>
+                <Text style={styles.requiredStar}>*</Text>
+              </View>
+              <View style={styles.chipGrid}>
+                {SOET_YEARS.map((yr) => {
+                  const selected = academicYear === yr;
                   return (
                     <Pressable
                       key={yr}
                       style={[
-                        styles.yearChip,
-                        isSelected && styles.chipSelected,
+                        styles.gridChip,
+                        selected && styles.optionCardSelected,
                       ]}
-                      onPress={() => setAcademicYear(yr)}
+                      onPress={() => handleSelectYear(yr)}
                     >
                       <Text
                         style={[
-                          styles.chipText,
-                          isSelected && styles.chipTextSelected,
+                          styles.chipLabel,
+                          selected && styles.optionTextSelected,
                         ]}
                       >
                         {yr}
@@ -222,29 +268,93 @@ export default function OnboardingScreen() {
               </View>
             </View>
 
-            {/* Division Input */}
-            <View style={styles.inputGroup}>
-              <Text style={styles.label}>Division / Section</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. A, B, C (Optional)"
-                placeholderTextColor="#64748B"
-                value={division}
-                onChangeText={setDivision}
-                autoCapitalize="characters"
-                maxLength={10}
-              />
+            {/* Current Semester (Cascades dynamically from Year) */}
+            <View style={styles.fieldGroup}>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Current Semester</Text>
+                <Text style={styles.requiredStar}>*</Text>
+              </View>
+
+              {availableSemesters.length > 0 ? (
+                <View style={styles.chipGrid}>
+                  {availableSemesters.map((sem) => {
+                    const selected = semester === sem;
+                    return (
+                      <Pressable
+                        key={sem}
+                        style={[
+                          styles.gridChip,
+                          selected && styles.optionCardSelected,
+                        ]}
+                        onPress={() => setSemester(sem)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.optionTextSelected,
+                          ]}
+                        >
+                          {sem}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : (
+                <View style={styles.awaitingBox}>
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={16}
+                    color="#64748B"
+                  />
+                  <Text style={styles.awaitingText}>
+                    Select an academic year above to reveal current semesters.
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {/* Bio Input */}
-            <View style={styles.inputGroup}>
+            {/* Class Division */}
+            <View style={styles.fieldGroup}>
               <View style={styles.labelRow}>
-                <Text style={styles.label}>Bio</Text>
+                <Text style={styles.fieldLabel}>Class Division</Text>
+                <Text style={styles.requiredStar}>*</Text>
+              </View>
+              <View style={styles.divisionRow}>
+                {SOET_DIVISIONS.map((div) => {
+                  const selected = division === div;
+                  return (
+                    <Pressable
+                      key={div}
+                      style={[
+                        styles.divisionChip,
+                        selected && styles.optionCardSelected,
+                      ]}
+                      onPress={() => setDivision(div)}
+                    >
+                      <Text
+                        style={[
+                          styles.chipLabel,
+                          selected && styles.optionTextSelected,
+                        ]}
+                      >
+                        {div}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* Bio Input (Optional) */}
+            <View style={styles.fieldGroup}>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Bio (Optional)</Text>
                 <Text style={styles.charCount}>{bio.length}/280</Text>
               </View>
               <TextInput
                 style={[styles.input, styles.multilineInput]}
-                placeholder="Introduce yourself to the campus community..."
+                placeholder="Introduce yourself to peers and professors..."
                 placeholderTextColor="#64748B"
                 value={bio}
                 onChangeText={setBio}
@@ -261,10 +371,10 @@ export default function OnboardingScreen() {
               style={({ pressed }) => [
                 styles.submitButton,
                 pressed && styles.submitButtonPressed,
-                isSubmitting && styles.submitButtonDisabled,
+                (!isFormValid || isSubmitting) && styles.submitButtonDisabled,
               ]}
               onPress={handleSubmit}
-              disabled={isSubmitting}
+              disabled={!isFormValid || isSubmitting}
             >
               {isSubmitting ? (
                 <ActivityIndicator size="small" color="#0F172A" />
@@ -299,7 +409,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: 24,
+    paddingHorizontal: 20,
     paddingTop: 16,
     paddingBottom: 40,
   },
@@ -330,7 +440,21 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 4,
     lineHeight: 18,
-    paddingHorizontal: 16,
+    paddingHorizontal: 8,
+  },
+  progressPill: {
+    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.2)",
+  },
+  progressPillText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#38BDF8",
   },
   errorBanner: {
     flexDirection: "row",
@@ -353,59 +477,186 @@ const styles = StyleSheet.create({
   closeErrorButton: {
     padding: 4,
   },
-  form: {
-    gap: 18,
-  },
-  readOnlyCard: {
+  verifiedCard: {
     backgroundColor: "#111827",
-    borderRadius: 14,
-    padding: 14,
+    borderRadius: 16,
+    padding: 16,
     borderWidth: 1,
     borderColor: "#1E293B",
+    marginBottom: 20,
   },
-  readOnlyRow: {
+  verifiedTopRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  verifiedBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(16, 185, 129, 0.15)",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    gap: 4,
+  },
+  verifiedBadgeText: {
+    color: "#10B981",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  lockNotice: {
+    color: "#64748B",
+    fontSize: 11,
+    fontWeight: "500",
+  },
+  prnDisplayRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
+    paddingVertical: 4,
   },
-  readOnlyDivider: {
-    height: 1,
-    backgroundColor: "#1E293B",
-    marginVertical: 10,
-  },
-  readOnlyTextGroup: {
+  prnTextGroup: {
     flex: 1,
   },
-  readOnlyLabel: {
+  prnLabel: {
     fontSize: 11,
-    color: "#64748B",
+    color: "#94A3B8",
     fontWeight: "500",
   },
-  readOnlyValue: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#F1F5F9",
-    marginTop: 1,
+  prnValue: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: "#F8FAFC",
+    letterSpacing: 0.5,
+    marginTop: 2,
   },
-  inputGroup: {
-    gap: 6,
+  studentMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: "#1E293B",
+    paddingTop: 10,
+    marginTop: 12,
+  },
+  studentMetaName: {
+    fontSize: 12,
+    color: "#CBD5E1",
+    fontWeight: "600",
+  },
+  studentMetaEmail: {
+    fontSize: 12,
+    color: "#64748B",
+  },
+  form: {
+    gap: 22,
+  },
+  fieldGroup: {
+    gap: 10,
   },
   labelRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
   },
-  label: {
+  fieldLabel: {
     fontSize: 13,
     fontWeight: "600",
     color: "#E2E8F0",
   },
   requiredStar: {
     color: "#38BDF8",
+    fontSize: 14,
   },
   charCount: {
     fontSize: 11,
     color: "#64748B",
+  },
+  optionColumn: {
+    gap: 8,
+  },
+  programCard: {
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 14,
+    padding: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  programCardContent: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  programCardTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#F1F5F9",
+  },
+  programDepartment: {
+    fontSize: 11,
+    color: "#64748B",
+    marginTop: 2,
+  },
+  chipGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: 10,
+  },
+  gridChip: {
+    width: "48.5%",
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  divisionRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  divisionChip: {
+    flex: 1,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  optionCardSelected: {
+    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    borderColor: "#38BDF8",
+  },
+  chipLabel: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
+  optionTextSelected: {
+    color: "#38BDF8",
+    fontWeight: "600",
+  },
+  awaitingBox: {
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    padding: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  awaitingText: {
+    fontSize: 12,
+    color: "#64748B",
+    flex: 1,
   },
   input: {
     backgroundColor: "#111827",
@@ -420,50 +671,6 @@ const styles = StyleSheet.create({
   multilineInput: {
     height: 80,
     textAlignVertical: "top",
-  },
-  inputHint: {
-    fontSize: 11,
-    color: "#64748B",
-    marginTop: 2,
-  },
-  chipGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  chipRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-  },
-  yearChip: {
-    flex: 1,
-    alignItems: "center",
-    paddingVertical: 10,
-    borderRadius: 10,
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-  },
-  chipSelected: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    borderColor: "#38BDF8",
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: "500",
-    color: "#94A3B8",
-  },
-  chipTextSelected: {
-    color: "#38BDF8",
-    fontWeight: "600",
   },
   actionsContainer: {
     marginTop: 28,
@@ -485,7 +692,7 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.99 }],
   },
   submitButtonDisabled: {
-    opacity: 0.7,
+    opacity: 0.5,
   },
   submitButtonText: {
     fontSize: 16,

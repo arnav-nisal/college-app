@@ -105,11 +105,18 @@ export default function ProfileScreen() {
             </View>
 
             <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Department</Text>
+              <Text style={styles.gridLabel}>Department / School</Text>
               <Text style={styles.gridValue}>
                 {user?.department || "Unassigned"}
               </Text>
             </View>
+
+            {user?.program ? (
+              <View style={[styles.gridItem, { width: "100%" }]}>
+                <Text style={styles.gridLabel}>Academic Program</Text>
+                <Text style={styles.gridValue}>{user.program}</Text>
+              </View>
+            ) : null}
 
             <View style={styles.gridItem}>
               <Text style={styles.gridLabel}>Academic Year</Text>
@@ -119,9 +126,9 @@ export default function ProfileScreen() {
             </View>
 
             <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Division</Text>
+              <Text style={styles.gridLabel}>Semester / Division</Text>
               <Text style={styles.gridValue}>
-                {user?.division || "N/A"}
+                {user?.semester ? `${user.semester} • ` : ""}{user?.division || "N/A"}
               </Text>
             </View>
           </View>

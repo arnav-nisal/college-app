@@ -8,8 +8,10 @@ export interface User {
   avatar_url: string | null;
   role: UserRole | string;
   college_id: string | null;
+  program: string | null;
   department: string | null;
   academic_year: string | null;
+  semester: string | null;
   division: string | null;
   bio: string | null;
   dm_enabled: boolean;
@@ -26,9 +28,11 @@ export interface TokenResponse {
 }
 
 export interface OnboardingPayload {
-  college_id: string;
+  college_id?: string | null;
+  program?: string | null;
   department: string;
   academic_year?: string | null;
+  semester?: string | null;
   division?: string | null;
   bio?: string | null;
 }

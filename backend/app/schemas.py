@@ -17,8 +17,10 @@ class UserOut(BaseModel):
     avatar_url: str | None = None
     role: str
     college_id: str | None = None
+    program: str | None = None
     department: str | None = None
     academic_year: str | None = None
+    semester: str | None = None
     division: str | None = None
     bio: str | None = None
     dm_enabled: bool
@@ -37,25 +39,34 @@ class TokenResponse(BaseModel):
 
 
 class OnboardingRequest(BaseModel):
-    college_id: str = Field(
-        ...,
-        min_length=2,
+    college_id: str | None = Field(
+        default=None,
         max_length=50,
         description="PRN for students or Employee ID for staff",
     )
+    program: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Academic Program (e.g. B.Tech Computer Science & Engineering)",
+    )
     department: str = Field(
-        ...,
+        default="School of Engineering & Technology (SOET)",
         min_length=2,
-        max_length=100,
-        description="Department name (e.g. Computer Engineering)",
+        max_length=128,
+        description="Department / School name",
     )
     academic_year: str | None = Field(
         default=None,
-        max_length=20,
-        description="Academic Year (e.g. FY, SY, TY, Final)",
+        max_length=50,
+        description="Academic Year (e.g. First Year, Second Year)",
+    )
+    semester: str | None = Field(
+        default=None,
+        max_length=50,
+        description="Current Semester (e.g. Semester 1)",
     )
     division: str | None = Field(
-        default=None, max_length=10, description="Division/Section"
+        default=None, max_length=30, description="Division/Section"
     )
     bio: str | None = Field(
         default=None, max_length=280, description="Personal bio"

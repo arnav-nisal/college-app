@@ -10,58 +10,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 
-const CONVERSATIONS = [
-  {
-    id: "c1",
-    name: "Dr. Sandeep Patil (Guide)",
-    role: "Staff • Project Guide",
-    lastMessage: "Please share the updated system architecture diagram by 4 PM.",
-    time: "10:45 AM",
-    unread: 2,
-    online: true,
-  },
-  {
-    id: "c2",
-    name: "BE CSE - Div A (Official)",
-    role: "Departmental Group",
-    lastMessage: "Assignment 3 submission link has been posted on Moodle.",
-    time: "Yesterday",
-    unread: 0,
-    online: false,
-  },
-  {
-    id: "c3",
-    name: "Prof. S. N. Deshmukh",
-    role: "Staff • Operating Systems",
-    lastMessage: "Office hours tomorrow 11 AM - 1 PM in room 304.",
-    time: "Tuesday",
-    unread: 0,
-    online: false,
-  },
-  {
-    id: "c4",
-    name: "Rohan Kulkarni (Class Rep)",
-    role: "Student • Peer",
-    lastMessage: "Are you attending the guest lecture on distributed systems?",
-    time: "Monday",
-    unread: 0,
-    online: true,
-  },
-];
-
 export default function MessagesScreen() {
   const [searchQuery, setSearchQuery] = useState("");
-
-  const filteredConversations = CONVERSATIONS.filter((c) =>
-    c.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Campus Messages</Text>
-        <Pressable style={styles.composeButton}>
+        <Pressable style={styles.composeButton} hitSlop={8}>
           <Ionicons name="create-outline" size={20} color="#38BDF8" />
         </Pressable>
       </View>
@@ -85,50 +42,24 @@ export default function MessagesScreen() {
           onChangeText={setSearchQuery}
         />
         {searchQuery.length > 0 && (
-          <Pressable onPress={() => setSearchQuery("")}>
+          <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
             <Ionicons name="close-circle" size={16} color="#64748B" />
           </Pressable>
         )}
       </View>
 
-      {/* Conversations List */}
+      {/* Empty Messages State */}
       <ScrollView
-        contentContainerStyle={styles.conversationList}
+        contentContainerStyle={styles.emptyContainer}
         showsVerticalScrollIndicator={false}
       >
-        {filteredConversations.map((item) => (
-          <Pressable key={item.id} style={styles.chatRow}>
-            {/* Avatar Circle with Online Dot */}
-            <View style={styles.avatarContainer}>
-              <View style={styles.avatarCircle}>
-                <Ionicons name="person" size={20} color="#94A3B8" />
-              </View>
-              {item.online && <View style={styles.onlineDot} />}
-            </View>
-
-            {/* Chat Details */}
-            <View style={styles.chatDetails}>
-              <View style={styles.chatTopRow}>
-                <Text style={styles.chatName} numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text style={styles.chatTime}>{item.time}</Text>
-              </View>
-
-              <Text style={styles.chatRole}>{item.role}</Text>
-              <Text style={styles.chatLastMessage} numberOfLines={1}>
-                {item.lastMessage}
-              </Text>
-            </View>
-
-            {/* Unread Badge */}
-            {item.unread > 0 && (
-              <View style={styles.unreadBadge}>
-                <Text style={styles.unreadCount}>{item.unread}</Text>
-              </View>
-            )}
-          </Pressable>
-        ))}
+        <View style={styles.emptyIconCircle}>
+          <Ionicons name="chatbubbles-outline" size={36} color="#38BDF8" />
+        </View>
+        <Text style={styles.emptyTitle}>No Messages Yet</Text>
+        <Text style={styles.emptySubtitle}>
+          Connect with classmates and faculty to start direct conversations.
+        </Text>
       </ScrollView>
     </SafeAreaView>
   );
@@ -199,82 +130,35 @@ const styles = StyleSheet.create({
     color: "#F8FAFC",
     fontSize: 13,
   },
-  conversationList: {
-    paddingHorizontal: 18,
-    gap: 4,
-  },
-  chatRow: {
-    flexDirection: "row",
+  emptyContainer: {
+    flexGrow: 1,
     alignItems: "center",
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#111827",
-    gap: 12,
+    justifyContent: "center",
+    paddingHorizontal: 32,
+    paddingBottom: 40,
   },
-  avatarContainer: {
-    position: "relative",
-  },
-  avatarCircle: {
-    width: 48,
-    height: 48,
+  emptyIconCircle: {
+    width: 72,
+    height: 72,
     borderRadius: 24,
-    backgroundColor: "#1E293B",
+    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.25)",
     alignItems: "center",
     justifyContent: "center",
+    marginBottom: 16,
   },
-  onlineDot: {
-    position: "absolute",
-    bottom: 2,
-    right: 2,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#10B981",
-    borderWidth: 2,
-    borderColor: "#0A0F1D",
-  },
-  chatDetails: {
-    flex: 1,
-  },
-  chatTopRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  chatName: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#F1F5F9",
-    flex: 1,
-    marginRight: 8,
-  },
-  chatTime: {
-    fontSize: 11,
-    color: "#64748B",
-  },
-  chatRole: {
-    fontSize: 11,
-    color: "#38BDF8",
-    marginTop: 1,
-    fontWeight: "500",
-  },
-  chatLastMessage: {
-    fontSize: 12,
-    color: "#94A3B8",
-    marginTop: 3,
-  },
-  unreadBadge: {
-    backgroundColor: "#38BDF8",
-    borderRadius: 10,
-    minWidth: 20,
-    height: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 6,
-  },
-  unreadCount: {
-    color: "#0F172A",
-    fontSize: 11,
+  emptyTitle: {
+    fontSize: 17,
     fontWeight: "700",
+    color: "#F8FAFC",
+    textAlign: "center",
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 13,
+    color: "#94A3B8",
+    textAlign: "center",
+    lineHeight: 19,
   },
 });

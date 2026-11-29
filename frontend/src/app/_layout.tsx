@@ -13,19 +13,22 @@ function RouteGate() {
     if (isLoading) return;
 
     const currentSegment = segments[0] as string | undefined;
-    const inLogin = currentSegment === "login";
-    const inOnboarding = currentSegment === "onboarding";
+    const isPublicAuthRoute =
+      currentSegment === "welcome" ||
+      currentSegment === "role-select" ||
+      currentSegment === "login" ||
+      currentSegment === "faculty-login";
 
     if (!user) {
-      if (!inLogin) {
-        router.replace("/login");
+      if (!isPublicAuthRoute) {
+        router.replace("/welcome");
       }
     } else if (!user.is_profile_complete) {
-      if (!inOnboarding) {
+      if (currentSegment !== "onboarding") {
         router.replace("/onboarding");
       }
     } else {
-      if (inLogin || inOnboarding) {
+      if (isPublicAuthRoute || currentSegment === "onboarding") {
         router.replace("/(tabs)");
       }
     }
@@ -50,7 +53,10 @@ function RouteGate() {
     <>
       <StatusBar style="light" />
       <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="welcome" options={{ headerShown: false }} />
+        <Stack.Screen name="role-select" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="faculty-login" options={{ headerShown: false }} />
         <Stack.Screen name="onboarding" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       </Stack>

@@ -33,13 +33,17 @@ async def google_auth(
             user.google_sub = google_sub
         if avatar_url and user.avatar_url != avatar_url:
             user.avatar_url = avatar_url
+        if user.role == "student" and (not user.college_id or user.college_id != email.split("@")[0]):
+            user.college_id = email.split("@")[0]
     else:
+        prn = email.split("@")[0]
         user = User(
             google_sub=google_sub,
             email=email,
             full_name=full_name,
             avatar_url=avatar_url,
             role="student",
+            college_id=prn,
             is_profile_complete=False,
             dm_enabled=True,
         )

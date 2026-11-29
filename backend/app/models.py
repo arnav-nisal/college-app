@@ -26,8 +26,10 @@ class User(Base):
     college_id: Mapped[str | None] = mapped_column(
         String, unique=True, nullable=True
     )
+    program: Mapped[str | None] = mapped_column(String, nullable=True)
     department: Mapped[str | None] = mapped_column(String, nullable=True)
     academic_year: Mapped[str | None] = mapped_column(String, nullable=True)
+    semester: Mapped[str | None] = mapped_column(String, nullable=True)
     division: Mapped[str | None] = mapped_column(String, nullable=True)
     bio: Mapped[str | None] = mapped_column(String(280), nullable=True)
     dm_enabled: Mapped[bool] = mapped_column(

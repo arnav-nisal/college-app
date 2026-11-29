@@ -80,6 +80,15 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 async def init_db() -> None:
     # Ensure models are loaded before creating tables
     import app.models  # noqa: F401
+    from sqlalchemy import text
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for col_sql in [
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR;",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
+        ]:
+            try:
+                await conn.execute(text(col_sql))
+            except Exception:
+                pass

@@ -8,6 +8,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import {
   GoogleSignin,
   isErrorWithCode,
@@ -18,6 +19,7 @@ import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
 
 export default function LoginScreen() {
+  const router = useRouter();
   const { signInWithGoogle } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -95,16 +97,29 @@ export default function LoginScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.container}>
+        {/* Top Navigation */}
+        <View style={styles.topNavRow}>
+          <Pressable
+            style={styles.backButton}
+            onPress={() => router.replace("/role-select")}
+            hitSlop={8}
+          >
+            <Ionicons name="arrow-back" size={20} color="#F1F5F9" />
+          </Pressable>
+          <Text style={styles.topNavTitle}>Student Portal</Text>
+          <View style={{ width: 36 }} />
+        </View>
+
         {/* Top Header & Emblem */}
         <View style={styles.header}>
           <View style={styles.emblemContainer}>
             <Ionicons name="school" size={40} color="#38BDF8" />
           </View>
-          <Text style={styles.universityName}>DES Pune University</Text>
-          <Text style={styles.tagline}>Official Campus Platform</Text>
+          <Text style={styles.universityName}>Student Sign-In</Text>
+          <Text style={styles.tagline}>DES Pune University • prn@despu.edu.in</Text>
           <View style={styles.domainPill}>
             <Ionicons name="shield-checkmark" size={14} color="#0284C7" />
-            <Text style={styles.domainPillText}>@despu.edu.in Only</Text>
+            <Text style={styles.domainPillText}>PRN-Verified Login</Text>
           </View>
         </View>
 
@@ -206,11 +221,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24,
     justifyContent: "space-between",
     paddingBottom: 24,
-    paddingTop: 16,
+    paddingTop: 12,
+  },
+  topNavRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  backButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  topNavTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#94A3B8",
   },
   header: {
     alignItems: "center",
-    marginTop: 20,
+    marginTop: 8,
   },
   emblemContainer: {
     width: 80,

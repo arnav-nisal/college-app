@@ -68,7 +68,13 @@ function normalizeErrorMessage(status: number, data: unknown): string {
     }
     if (Array.isArray(payload.detail)) {
       return payload.detail
-        .map((item) => (item?.msg ? String(item.msg) : JSON.stringify(item)))
+        .map((item) => {
+          if (item?.msg) {
+            const loc = Array.isArray(item.loc) ? item.loc[item.loc.length - 1] : null;
+            return loc ? `${String(loc)}: ${String(item.msg)}` : String(item.msg);
+          }
+          return JSON.stringify(item);
+        })
         .join(", ");
     }
     if (typeof payload.message === "string") {

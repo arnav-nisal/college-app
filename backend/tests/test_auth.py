@@ -38,7 +38,7 @@ async def test_valid_despu_first_time_login(client, monkeypatch):
     assert user["role"] == "student"
     assert user["avatar_url"] == "https://lh3.googleusercontent.com/avatar1.jpg"
     assert user["is_profile_complete"] is False
-    assert user["college_id"] is None
+    assert user["college_id"] == "student1"
     assert user["dm_enabled"] is True
 
     # Verify the issued JWT
@@ -174,18 +174,20 @@ async def test_onboarding_lifecycle_and_subsequent_login(client, monkeypatch):
         lambda token: mock_payload,
     )
 
-    # First login -> is_profile_complete is False
+    # First login -> is_profile_complete is False and college_id is auto-derived
     res1 = await client.post("/auth/google", json={"id_token": "priya-token"})
     assert res1.status_code == 200
     assert res1.json()["is_profile_complete"] is False
+    assert res1.json()["user"]["college_id"] == "student2"
     token = res1.json()["access_token"]
 
-    # Complete onboarding
+    # Complete onboarding without manual college_id (auto-derived server side)
     onboard_payload = {
-        "college_id": "PRN20261001",
-        "department": "Computer Science & Engineering",
-        "academic_year": "TY",
-        "division": "B",
+        "program": "B.Tech Computer Science & Engineering",
+        "department": "School of Engineering & Technology (SOET)",
+        "academic_year": "Third Year",
+        "semester": "Semester 5",
+        "division": "Div B",
         "bio": "Competitive programmer and ML enthusiast.",
     }
     patch_res = await client.patch(
@@ -196,10 +198,12 @@ async def test_onboarding_lifecycle_and_subsequent_login(client, monkeypatch):
     assert patch_res.status_code == 200
     updated_user = patch_res.json()
     assert updated_user["is_profile_complete"] is True
-    assert updated_user["college_id"] == "PRN20261001"
-    assert updated_user["department"] == "Computer Science & Engineering"
-    assert updated_user["academic_year"] == "TY"
-    assert updated_user["division"] == "B"
+    assert updated_user["college_id"] == "student2"
+    assert updated_user["program"] == "B.Tech Computer Science & Engineering"
+    assert updated_user["department"] == "School of Engineering & Technology (SOET)"
+    assert updated_user["academic_year"] == "Third Year"
+    assert updated_user["semester"] == "Semester 5"
+    assert updated_user["division"] == "Div B"
     assert updated_user["bio"] == "Competitive programmer and ML enthusiast."
 
     # Verify subsequent login returns is_profile_complete=True
@@ -208,51 +212,68 @@ async def test_onboarding_lifecycle_and_subsequent_login(client, monkeypatch):
     data2 = res2.json()
     assert data2["is_profile_complete"] is True
     assert data2["user"]["is_profile_complete"] is True
-    assert data2["user"]["college_id"] == "PRN20261001"
+    assert data2["user"]["college_id"] == "student2"
 
 
 @pytest.mark.asyncio
-async def test_onboarding_duplicate_college_id_conflict(client, monkeypatch):
-    """Verify duplicate college_id returns 409 Conflict."""
-    # User 1
+async def test_onboarding_duplicate_college_id_conflict(client, test_db, monkeypatch):
+    """Verify duplicate college_id returns 409 Conflict for staff/faculty."""
+    from app.models import User
+    from sqlalchemy import select
+
+    # User 1 (Staff)
     monkeypatch.setattr(
         "app.routers.auth.verify_google_id_token",
         lambda token: {
             "sub": "sub-user-1",
-            "email": "user1@despu.edu.in",
+            "email": "faculty1@despu.edu.in",
             "email_verified": True,
             "hd": "despu.edu.in",
-            "name": "User One",
+            "name": "Prof One",
         },
     )
     res1 = await client.post("/auth/google", json={"id_token": "tok1"})
     token1 = res1.json()["access_token"]
+    user1_id = res1.json()["user"]["id"]
+
+    # Mark user1 as staff
+    stmt1 = select(User).where(User.email == "faculty1@despu.edu.in")
+    db_res1 = await test_db.execute(stmt1)
+    db_u1 = db_res1.scalar_one()
+    db_u1.role = "staff"
+    await test_db.commit()
 
     await client.patch(
         "/users/me/onboarding",
         headers={"Authorization": f"Bearer {token1}"},
-        json={"college_id": "PRN9999", "department": "IT"},
+        json={"college_id": "EMP9999", "department": "School of Engineering & Technology (SOET)"},
     )
 
-    # User 2
+    # User 2 (Staff)
     monkeypatch.setattr(
         "app.routers.auth.verify_google_id_token",
         lambda token: {
             "sub": "sub-user-2",
-            "email": "user2@despu.edu.in",
+            "email": "faculty2@despu.edu.in",
             "email_verified": True,
             "hd": "despu.edu.in",
-            "name": "User Two",
+            "name": "Prof Two",
         },
     )
     res2 = await client.post("/auth/google", json={"id_token": "tok2"})
     token2 = res2.json()["access_token"]
 
-    # Try claiming same PRN9999
+    stmt2 = select(User).where(User.email == "faculty2@despu.edu.in")
+    db_res2 = await test_db.execute(stmt2)
+    db_u2 = db_res2.scalar_one()
+    db_u2.role = "staff"
+    await test_db.commit()
+
+    # Try claiming same EMP9999
     res_conflict = await client.patch(
         "/users/me/onboarding",
         headers={"Authorization": f"Bearer {token2}"},
-        json={"college_id": "PRN9999", "department": "Mechanical"},
+        json={"college_id": "EMP9999", "department": "School of Engineering & Technology (SOET)"},
     )
     assert res_conflict.status_code == 409
     assert "already claimed" in res_conflict.json()["detail"].lower()

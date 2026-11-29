@@ -21,8 +21,20 @@ async def complete_onboarding(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    college_id = body.college_id.strip()
-    department = body.department.strip()
+    if current_user.role == "student":
+        college_id = current_user.email.split("@")[0].strip()
+    else:
+        college_id = (
+            body.college_id.strip()
+            if body.college_id
+            else (current_user.college_id or "")
+        )
+
+    department = (
+        body.department.strip()
+        if body.department
+        else (current_user.department or "")
+    )
 
     if not college_id:
         raise HTTPException(
@@ -49,9 +61,15 @@ async def complete_onboarding(
 
     current_user.college_id = college_id
     current_user.department = department
+    if body.program is not None:
+        current_user.program = body.program.strip() if body.program else None
     if body.academic_year is not None:
         current_user.academic_year = (
             body.academic_year.strip() if body.academic_year else None
+        )
+    if body.semester is not None:
+        current_user.semester = (
+            body.semester.strip() if body.semester else None
         )
     if body.division is not None:
         current_user.division = (
