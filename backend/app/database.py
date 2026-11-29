@@ -84,11 +84,80 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for col_sql in [
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR;",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
-        ]:
-            try:
-                await conn.execute(text(col_sql))
-            except Exception:
-                pass
+        if conn.dialect.name == "postgresql":
+            pg_statements = [
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR;",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS dm_enabled BOOLEAN NOT NULL DEFAULT TRUE;",
+                """
+                CREATE TABLE IF NOT EXISTS user_keys (
+                    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    public_key TEXT NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS user_key_backups (
+                    id UUID PRIMARY KEY,
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    method VARCHAR NOT NULL,
+                    wrapped_private_key TEXT NOT NULL,
+                    salt TEXT NOT NULL,
+                    prf_credential_id TEXT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (user_id, method)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id UUID PRIMARY KEY,
+                    type VARCHAR NOT NULL,
+                    is_e2ee BOOLEAN NOT NULL,
+                    title TEXT NULL,
+                    created_by UUID NOT NULL REFERENCES users(id),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS conversation_members (
+                    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    user_id UUID NOT NULL REFERENCES users(id),
+                    role VARCHAR NOT NULL DEFAULT 'member',
+                    last_read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    is_muted BOOLEAN NOT NULL DEFAULT FALSE,
+                    PRIMARY KEY (conversation_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS messages (
+                    id UUID PRIMARY KEY,
+                    conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    sender_id UUID NOT NULL REFERENCES users(id),
+                    is_e2ee BOOLEAN NOT NULL,
+                    body_ciphertext TEXT NOT NULL,
+                    wrapped_msg_key TEXT NULL,
+                    key_nonce TEXT NULL,
+                    body_nonce TEXT NULL,
+                    franking_tag TEXT NULL,
+                    attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    reply_to_id UUID NULL REFERENCES messages(id),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages (conversation_id, created_at DESC);",
+                """
+                CREATE TABLE IF NOT EXISTS message_reports (
+                    id UUID PRIMARY KEY,
+                    reporter_id UUID NOT NULL REFERENCES users(id),
+                    reported_user_id UUID NOT NULL REFERENCES users(id),
+                    message_id UUID NOT NULL REFERENCES messages(id),
+                    revealed_plaintext TEXT NOT NULL,
+                    is_cryptographically_verified BOOLEAN NOT NULL,
+                    reason TEXT NOT NULL,
+                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
+            ]
+            for stmt in pg_statements:
+                await conn.execute(text(stmt))

@@ -1,0 +1,664 @@
+import base64
+from datetime import datetime, timedelta, timezone
+import os
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from starlette.websockets import WebSocketDisconnect
+
+from app.auth import create_access_token
+from app.config import decode_chat_encryption_key, settings
+from app.database import Base, get_db
+from app.models import Message, User
+from chat_crypto import (
+    compute_franking_tag,
+    decrypt_server_message,
+    encrypt_server_message,
+)
+from chat_realtime import chat_realtime_manager
+from main import app
+
+TEST_CHAT_KEY_B64 = base64.urlsafe_b64encode(b"A" * 32).decode("ascii")
+
+
+@pytest.fixture(autouse=True)
+def _configure_chat_test_env(monkeypatch):
+    monkeypatch.setattr(settings, "CHAT_ENCRYPTION_KEY", TEST_CHAT_KEY_B64)
+    monkeypatch.setattr(settings, "REDIS_URL", None)
+    chat_realtime_manager._redis = None
+    chat_realtime_manager._user_sockets.clear()
+    chat_realtime_manager._socket_conversations.clear()
+    chat_realtime_manager._conversation_sockets.clear()
+    chat_realtime_manager._last_presence_refresh.clear()
+    chat_realtime_manager._last_typing_publish.clear()
+    yield
+    chat_realtime_manager._user_sockets.clear()
+    chat_realtime_manager._socket_conversations.clear()
+    chat_realtime_manager._conversation_sockets.clear()
+
+
+async def _create_user(
+    db: AsyncSession,
+    *,
+    email: str,
+    full_name: str,
+    role: str = "student",
+    dm_enabled: bool = True,
+) -> tuple[User, dict[str, str]]:
+    user = User(
+        google_sub=f"sub-{email}",
+        email=email,
+        full_name=full_name,
+        role=role,
+        college_id=email.split("@")[0],
+        dm_enabled=dm_enabled,
+        is_profile_complete=True,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    token = create_access_token(user.id, user.role)
+    return user, {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.asyncio
+async def test_key_upload_and_multi_method_backups(client, test_db):
+    """1. Key upload + multi-method (pin and passkey_prf) backup upsert/fetch."""
+    u1, h1 = await _create_user(
+        test_db, email="2024001@despu.edu.in", full_name="Alice Student"
+    )
+    u2, h2 = await _create_user(
+        test_db, email="2024002@despu.edu.in", full_name="Bob Student"
+    )
+
+    # Upload & update public key
+    r1 = await client.put(
+        "/chat/keys", json={"public_key": "pub-key-v1"}, headers=h1
+    )
+    assert r1.status_code == 200
+    assert r1.json()["public_key"] == "pub-key-v1"
+
+    r2 = await client.put(
+        "/chat/keys", json={"public_key": "pub-key-v2"}, headers=h1
+    )
+    assert r2.status_code == 200
+    assert r2.json()["public_key"] == "pub-key-v2"
+
+    # Another user can fetch Alice's public key
+    fetch_pub = await client.get(f"/chat/keys/{u1.id}", headers=h2)
+    assert fetch_pub.status_code == 200
+    assert fetch_pub.json()["public_key"] == "pub-key-v2"
+
+    # Upsert PIN backup twice + passkey_prf backup once
+    b_pin_1 = await client.put(
+        "/chat/keys/backup",
+        json={
+            "method": "pin",
+            "wrapped_private_key": "wrapped-pin-v1",
+            "salt": "salt-pin-1",
+        },
+        headers=h1,
+    )
+    assert b_pin_1.status_code == 200
+
+    b_pin_2 = await client.put(
+        "/chat/keys/backup",
+        json={
+            "method": "pin",
+            "wrapped_private_key": "wrapped-pin-v2",
+            "salt": "salt-pin-2",
+        },
+        headers=h1,
+    )
+    assert b_pin_2.status_code == 200
+    assert b_pin_2.json()["id"] == b_pin_1.json()["id"]
+
+    b_prf = await client.put(
+        "/chat/keys/backup",
+        json={
+            "method": "passkey_prf",
+            "wrapped_private_key": "wrapped-prf-v1",
+            "salt": "salt-prf-1",
+            "prf_credential_id": "cred-abc-123",
+        },
+        headers=h1,
+    )
+    assert b_prf.status_code == 200
+    assert b_prf.json()["prf_credential_id"] == "cred-abc-123"
+
+    # Caller fetches own backups only
+    my_backups = await client.get("/chat/keys/backup", headers=h1)
+    assert my_backups.status_code == 200
+    methods = {b["method"]: b for b in my_backups.json()["backups"]}
+    assert set(methods.keys()) == {"pin", "passkey_prf"}
+    assert methods["pin"]["wrapped_private_key"] == "wrapped-pin-v2"
+
+    # Bob has zero backups (no cross-user leak)
+    bob_backups = await client.get("/chat/keys/backup", headers=h2)
+    assert bob_backups.status_code == 200
+    assert bob_backups.json()["backups"] == []
+    assert u2.id != u1.id
+
+
+@pytest.mark.asyncio
+async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
+    """2. Faculty dm_enabled=False blocks student DM creation (403)."""
+    student, h_student = await _create_user(
+        test_db, email="2024010@despu.edu.in", full_name="Student One"
+    )
+    faculty, h_faculty = await _create_user(
+        test_db,
+        email="prof.mehta@despu.edu.in",
+        full_name="Prof Mehta",
+        role="staff",
+        dm_enabled=True,
+    )
+
+    # Faculty disables incoming DMs
+    toggle_off = await client.patch(
+        "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
+    )
+    assert toggle_off.status_code == 200
+    assert toggle_off.json()["dm_enabled"] is False
+
+    # Student DM attempt is rejected with 403
+    blocked = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(faculty.id)},
+        headers=h_student,
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["detail"] == "DMs are currently disabled by this faculty member"
+
+    # Faculty re-enables DMs -> succeeds and appears in tab=dms
+    toggle_on = await client.patch(
+        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
+    )
+    assert toggle_on.status_code == 200
+
+    allowed = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(faculty.id)},
+        headers=h_student,
+    )
+    assert allowed.status_code == 200
+    conv_data = allowed.json()
+    assert conv_data["type"] == "dm"
+    assert conv_data["is_e2ee"] is True
+    assert conv_data["peer"]["id"] == str(faculty.id)
+
+    dms_tab = await client.get("/chat/conversations?tab=dms", headers=h_student)
+    assert len(dms_tab.json()["conversations"]) == 1
+    groups_tab = await client.get(
+        "/chat/conversations?tab=groups", headers=h_student
+    )
+    assert groups_tab.json()["conversations"] == []
+
+
+@pytest.mark.asyncio
+async def test_broadcast_write_lock_blocks_regular_student(client, test_db):
+    """3. Broadcast channel write-lock blocks regular student posts (403)."""
+    student, h_student = await _create_user(
+        test_db, email="2024020@despu.edu.in", full_name="Regular Student"
+    )
+    staff, h_staff = await _create_user(
+        test_db,
+        email="hod.cs@despu.edu.in",
+        full_name="HOD CS",
+        role="head",
+    )
+
+    # Student cannot create a broadcast channel
+    denied_create = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "broadcast",
+            "title": "Unofficial Broadcast",
+            "member_ids": [str(staff.id)],
+        },
+        headers=h_student,
+    )
+    assert denied_create.status_code == 403
+
+    # Head creates broadcast channel with student as regular member
+    created = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "broadcast",
+            "title": "SOET Official Circulars",
+            "member_ids": [str(student.id)],
+        },
+        headers=h_staff,
+    )
+    assert created.status_code == 201
+    conv_id = created.json()["id"]
+
+    # Regular student cannot post in broadcast channel
+    student_post = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json={"plaintext": "Hello everyone!"},
+        headers=h_student,
+    )
+    assert student_post.status_code == 403
+
+    # Head can post; student sees unread_count=1 and clears via /read
+    staff_post = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json={"plaintext": "Mid-sem timetable published."},
+        headers=h_staff,
+    )
+    assert staff_post.status_code == 201
+    assert staff_post.json()["body"] == "Mid-sem timetable published."
+
+    groups_res = await client.get(
+        "/chat/conversations?tab=groups", headers=h_student
+    )
+    assert groups_res.status_code == 200
+    convs = groups_res.json()["conversations"]
+    assert len(convs) == 1
+    assert convs[0]["unread_count"] == 1
+    assert convs[0]["latest_message"]["body"] == "Mid-sem timetable published."
+
+    read_res = await client.post(
+        f"/chat/conversations/{conv_id}/read", headers=h_student
+    )
+    assert read_res.status_code == 200
+
+    groups_after = await client.get(
+        "/chat/conversations?tab=groups", headers=h_student
+    )
+    assert groups_after.json()["conversations"][0]["unread_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_group_aes_gcm_aad_roundtrip_and_cursor_pagination(client, test_db):
+    """4. Group message AES-256-GCM + AAD round-trip and tamper resistance."""
+    s1, h1 = await _create_user(
+        test_db, email="2024030@despu.edu.in", full_name="Member One"
+    )
+    s2, h2 = await _create_user(
+        test_db, email="2024031@despu.edu.in", full_name="Member Two"
+    )
+    outsider, h_outsider = await _create_user(
+        test_db, email="2024032@despu.edu.in", full_name="Outsider"
+    )
+
+    grp = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "group",
+            "title": "TY CSE Div A",
+            "member_ids": [str(s2.id)],
+        },
+        headers=h1,
+    )
+    assert grp.status_code == 201
+    conv_id = grp.json()["id"]
+
+    # Send 3 messages for cursor pagination + encryption verification
+    for i in range(1, 4):
+        res = await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json={"plaintext": f"Group update #{i}"},
+            headers=h1,
+        )
+        assert res.status_code == 201
+        assert res.json()["body"] == f"Group update #{i}"
+
+    # Verify DB row stores encrypted ciphertext, not plaintext
+    db_msgs = list(
+        (
+            await test_db.execute(
+                select(Message)
+                .where(Message.conversation_id == UUID(conv_id))
+                .order_by(Message.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(db_msgs) == 3
+    first_msg = db_msgs[0]
+    assert first_msg.is_e2ee is False
+    assert first_msg.body_ciphertext != "Group update #1"
+    assert first_msg.body_nonce is not None
+
+    # Verify AAD tampering and ciphertext tampering fail decryption
+    with pytest.raises(InvalidTag):
+        decrypt_server_message(
+            first_msg.body_ciphertext,
+            first_msg.body_nonce,
+            "00000000-0000-0000-0000-000000000000",  # wrong conversation AAD
+            first_msg.sender_id,
+        )
+    raw_ct = bytearray(base64.b64decode(first_msg.body_ciphertext))
+    raw_ct[0] ^= 0xFF
+    tampered_ct = base64.b64encode(bytes(raw_ct)).decode("ascii")
+    with pytest.raises(InvalidTag):
+        decrypt_server_message(
+            tampered_ct,
+            first_msg.body_nonce,
+            first_msg.conversation_id,
+            first_msg.sender_id,
+        )
+
+    # Outsider cannot read messages
+    outsider_read = await client.get(
+        f"/chat/conversations/{conv_id}/messages", headers=h_outsider
+    )
+    assert outsider_read.status_code == 403
+
+    # Member 2 reads page 1 (limit=2) and page 2 via cursor `before`
+    page1 = await client.get(
+        f"/chat/conversations/{conv_id}/messages?limit=2", headers=h2
+    )
+    assert page1.status_code == 200
+    p1_data = page1.json()
+    assert [m["body"] for m in p1_data["messages"]] == [
+        "Group update #3",
+        "Group update #2",
+    ]
+    assert p1_data["next_cursor"] is not None
+
+    page2 = await client.get(
+        f"/chat/conversations/{conv_id}/messages",
+        params={"before": p1_data["next_cursor"], "limit": 2},
+        headers=h2,
+    )
+    assert page2.status_code == 200
+    assert [m["body"] for m in page2.json()["messages"]] == ["Group update #1"]
+    assert page2.json()["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_e2ee_dm_and_message_franking_verification(client, test_db):
+    """5. E2EE DM storage + Message Franking valid/tampered verification."""
+    alice, h_alice = await _create_user(
+        test_db, email="2024040@despu.edu.in", full_name="Alice"
+    )
+    bob, h_bob = await _create_user(
+        test_db, email="2024041@despu.edu.in", full_name="Bob"
+    )
+
+    dm_res = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(bob.id)},
+        headers=h_alice,
+    )
+    assert dm_res.status_code == 200
+    conv_id = dm_res.json()["id"]
+
+    reveal_key = os.urandom(32)
+    reveal_key_b64 = base64.urlsafe_b64encode(reveal_key).decode("ascii")
+    plaintext = "Meet me at the library at 4pm"
+    franking_tag = compute_franking_tag(
+        reveal_key, conv_id, alice.id, plaintext
+    )
+
+    send_res = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json={
+            "body_ciphertext": "c29tZS1lMmVlLWNpcGhlcnRleHQ=",
+            "wrapped_msg_key": "d3JhcHBlZC1rZXk=",
+            "key_nonce": "a2V5LW5vbmNl",
+            "body_nonce": "Ym9keS1ub25jZQ==",
+            "franking_tag": franking_tag,
+        },
+        headers=h_alice,
+    )
+    assert send_res.status_code == 201
+    msg_data = send_res.json()
+    assert msg_data["is_e2ee"] is True
+    assert msg_data["body"] is None
+    assert msg_data["franking_tag"] == franking_tag
+
+    # Valid franking proof -> is_cryptographically_verified=True
+    valid_report = await client.post(
+        "/chat/reports",
+        json={
+            "message_id": msg_data["id"],
+            "reason": "Harassment",
+            "revealed_plaintext": plaintext,
+            "reveal_key_b64": reveal_key_b64,
+        },
+        headers=h_bob,
+    )
+    assert valid_report.status_code == 201
+    assert valid_report.json()["is_cryptographically_verified"] is True
+
+    # Tampered plaintext -> is_cryptographically_verified=False
+    tampered_report = await client.post(
+        "/chat/reports",
+        json={
+            "message_id": msg_data["id"],
+            "reason": "Fabricated claim",
+            "revealed_plaintext": "Totally different forged message",
+            "reveal_key_b64": reveal_key_b64,
+        },
+        headers=h_bob,
+    )
+    assert tampered_report.status_code == 201
+    assert tampered_report.json()["is_cryptographically_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_superadmin_reports_rbac(client, test_db):
+    """6. Non-super_admin blocked from GET /chat/admin/reports (403)."""
+    student, h_student = await _create_user(
+        test_db, email="2024050@despu.edu.in", full_name="Student Reporter"
+    )
+    staff, h_staff = await _create_user(
+        test_db, email="staff50@despu.edu.in", full_name="Staff", role="staff"
+    )
+    head, h_head = await _create_user(
+        test_db, email="head50@despu.edu.in", full_name="HOD", role="head"
+    )
+    super_admin, h_super = await _create_user(
+        test_db,
+        email="admin@despu.edu.in",
+        full_name="Super Admin",
+        role="super_admin",
+    )
+
+    grp = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "group",
+            "title": "Project Group",
+            "member_ids": [str(student.id)],
+        },
+        headers=h_staff,
+    )
+    conv_id = grp.json()["id"]
+    msg_res = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json={"plaintext": "Inappropriate group message"},
+        headers=h_staff,
+    )
+    msg_id = msg_res.json()["id"]
+
+    report_res = await client.post(
+        "/chat/reports",
+        json={"message_id": msg_id, "reason": "Policy violation"},
+        headers=h_student,
+    )
+    assert report_res.status_code == 201
+    assert report_res.json()["is_cryptographically_verified"] is True
+    assert report_res.json()["revealed_plaintext"] == "Inappropriate group message"
+    report_id = report_res.json()["id"]
+
+    for headers in (h_student, h_staff, h_head):
+        forbidden_list = await client.get(
+            "/chat/admin/reports", headers=headers
+        )
+        assert forbidden_list.status_code == 403
+        forbidden_patch = await client.patch(
+            f"/chat/admin/reports/{report_id}",
+            json={"status": "resolved"},
+            headers=headers,
+        )
+        assert forbidden_patch.status_code == 403
+
+    ok_list = await client.get("/chat/admin/reports", headers=h_super)
+    assert ok_list.status_code == 200
+    assert len(ok_list.json()["reports"]) == 1
+
+    ok_patch = await client.patch(
+        f"/chat/admin/reports/{report_id}",
+        json={"status": "resolved"},
+        headers=h_super,
+    )
+    assert ok_patch.status_code == 200
+    assert ok_patch.json()["status"] == "resolved"
+
+
+def test_websocket_auth_rejection_and_live_fanout(tmp_path):
+    """7. WebSocket rejects invalid JWT (4001) and fans out live messages."""
+    db_file = tmp_path / "ws_chat.db"
+    ws_engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file}",
+        connect_args={"check_same_thread": False},
+        echo=False,
+    )
+    ws_session_factory = async_sessionmaker(
+        bind=ws_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    schema_ready = False
+
+    async def override_get_db():
+        nonlocal schema_ready
+        if not schema_ready:
+            async with ws_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            schema_ready = True
+        async with ws_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as tc:
+            # Invalid JWT rejected with 4001
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                with tc.websocket_connect("/ws/chat?token=invalid.jwt.token"):
+                    pass
+            assert exc_info.value.code == 4001
+
+            # Create two users via /auth/google mock
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    "app.routers.auth.verify_google_id_token",
+                    lambda token: {
+                        "sub": f"sub-{token}",
+                        "email": f"{token}@despu.edu.in",
+                        "email_verified": True,
+                        "hd": "despu.edu.in",
+                        "name": f"User {token}",
+                    },
+                )
+                r1 = tc.post("/auth/google", json={"id_token": "wsuser1"})
+                r2 = tc.post("/auth/google", json={"id_token": "wsuser2"})
+                assert r1.status_code == 200 and r2.status_code == 200
+                t1 = r1.json()["access_token"]
+                t2 = r2.json()["access_token"]
+                u2_id = r2.json()["user"]["id"]
+
+            # User 1 creates a group with User 2 BEFORE connecting WS
+            grp = tc.post(
+                "/chat/conversations/group",
+                json={
+                    "type": "group",
+                    "title": "Live Fanout Room",
+                    "member_ids": [u2_id],
+                },
+                headers={"Authorization": f"Bearer {t1}"},
+            )
+            assert grp.status_code == 201
+            conv_id = grp.json()["id"]
+
+            with (
+                tc.websocket_connect(f"/ws/chat?token={t1}") as ws1,
+                tc.websocket_connect(f"/ws/chat?token={t2}") as ws2,
+            ):
+                # Heartbeat + typing check
+                ws1.send_json({"type": "heartbeat"})
+                ws1.send_json({"type": "typing", "conversation_id": conv_id})
+                typing_evt = ws2.receive_json()
+                assert typing_evt["type"] == "typing"
+                assert typing_evt["conversation_id"] == conv_id
+
+                # User 1 sends message via REST -> both sockets receive live fan-out
+                post_res = tc.post(
+                    f"/chat/conversations/{conv_id}/messages",
+                    json={"plaintext": "Hello over WebSocket!"},
+                    headers={"Authorization": f"Bearer {t1}"},
+                )
+                assert post_res.status_code == 201
+
+                evt1 = ws1.receive_json()
+                evt2 = ws2.receive_json()
+                for evt in (evt1, evt2):
+                    assert evt["type"] == "new_message"
+                    assert evt["conversation_id"] == conv_id
+                    assert evt["message"]["body"] == "Hello over WebSocket!"
+    finally:
+        app.dependency_overrides.clear()
+        ws_engine.sync_engine.dispose()
+
+
+def test_chat_encryption_key_validation():
+    """Startup validation accepts 32-byte URL-safe base64 and rejects invalid keys."""
+    decoded = decode_chat_encryption_key(TEST_CHAT_KEY_B64)
+    assert len(decoded) == 32
+
+    with pytest.raises(ValueError):
+        decode_chat_encryption_key("")
+    with pytest.raises(ValueError):
+        decode_chat_encryption_key(
+            base64.urlsafe_b64encode(b"too-short").decode("ascii")
+        )
+    # Test encryption helper directly
+    ct, nonce = encrypt_server_message("test", "conv-1", "sender-1", key=decoded)
+    assert (
+        decrypt_server_message(ct, nonce, "conv-1", "sender-1", key=decoded)
+        == "test"
+    )
+
+
+@pytest.mark.asyncio
+async def test_presence_and_typing_throttling():
+    """Presence refreshes at most once per 60s and typing publishes at most once per 3s."""
+    class FakeRedis:
+        def __init__(self):
+            self.setex_calls = []
+            self.publish_calls = []
+
+        async def setex(self, key, ttl, value):
+            self.setex_calls.append((key, ttl, value))
+
+        async def publish(self, channel, payload):
+            self.publish_calls.append((channel, payload))
+
+    fake_redis = FakeRedis()
+    chat_realtime_manager._redis = fake_redis
+    uid = UUID("11111111-1111-1111-1111-111111111111")
+    cid = UUID("22222222-2222-2222-2222-222222222222")
+
+    assert await chat_realtime_manager.refresh_presence(uid) is True
+    assert await chat_realtime_manager.refresh_presence(uid) is False
+    assert len(fake_redis.setex_calls) == 1
+    assert fake_redis.setex_calls[0] == (f"online:{uid}", 90, "1")
+
+    assert await chat_realtime_manager.publish_typing(uid, "Test User", cid) is True
+    assert await chat_realtime_manager.publish_typing(uid, "Test User", cid) is False
+    assert len(fake_redis.publish_calls) == 1
+
