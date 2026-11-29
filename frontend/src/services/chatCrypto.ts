@@ -2,8 +2,10 @@ import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { decodeBase64 } from "tweetnacl-util";
 import {
+  decryptDirectMessagePayload,
   derivePublicKeyBase64,
   generateKeyPairBase64,
+  setNativeScryptProvider,
   unwrapPrivateKeyWithSecret,
   wrapPrivateKeyWithSecret,
 } from "./chatCryptoCore";
@@ -13,10 +15,166 @@ import {
   upsertKeyBackup,
 } from "./api";
 import { getCachedPublicKey, upsertPublicKey } from "./chatDb";
+import type { ChatMessage } from "../types/chat";
 
 export * from "./chatCryptoCore";
 
+// Register native C++/OpenSSL scrypt on iOS/Android via Nitro Modules
+if (Platform.OS !== "web") {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const quickCrypto = require("react-native-quick-crypto") as {
+      scrypt?: (
+        password: Uint8Array,
+        salt: Uint8Array,
+        keylen: number,
+        options: { N: number; r: number; p: number },
+        callback: (err: Error | null, derivedKey?: Uint8Array) => void
+      ) => void;
+    };
+    if (typeof quickCrypto?.scrypt === "function") {
+      const nativeScrypt = quickCrypto.scrypt;
+      setNativeScryptProvider(
+        (password, salt, opts) =>
+          new Promise<Uint8Array>((resolve, reject) => {
+            nativeScrypt(
+              password,
+              salt,
+              opts.dkLen,
+              { N: opts.N, r: opts.r, p: opts.p },
+              (err, derivedKey) => {
+                if (err || !derivedKey) {
+                  reject(err ?? new Error("Native scrypt failed"));
+                  return;
+                }
+                resolve(new Uint8Array(derivedKey));
+              }
+            );
+          })
+      );
+    }
+  } catch {
+    // Fallback to @noble/hashes JS scrypt if native module is unavailable
+  }
+}
+
 const PRIV_KEY_PREFIX = "despu_e2ee_privkey_";
+const BACKUP_PENDING_PREFIX = "despu_e2ee_backup_pending_";
+const decryptedTextCache = new Map<string, string>();
+
+export type KeyBackupUiStatus = "none" | "pending" | "active" | "error";
+type BackupStatusListener = (userId: string, status: KeyBackupUiStatus) => void;
+
+const backupStatusListeners = new Set<BackupStatusListener>();
+const backupStatusByUser = new Map<string, KeyBackupUiStatus>();
+
+function emitBackupStatus(userId: string, status: KeyBackupUiStatus): void {
+  backupStatusByUser.set(userId, status);
+  for (const listener of backupStatusListeners) {
+    listener(userId, status);
+  }
+}
+
+export function subscribeBackupStatus(
+  listener: BackupStatusListener
+): () => void {
+  backupStatusListeners.add(listener);
+  return () => {
+    backupStatusListeners.delete(listener);
+  };
+}
+
+export async function getKeyBackupUiStatus(
+  userId: string
+): Promise<KeyBackupUiStatus> {
+  const mem = backupStatusByUser.get(userId);
+  if (mem) return mem;
+  const pending = await getSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`);
+  if (pending === "1") return "pending";
+  const hasPriv = await hasLocalPrivateKey(userId);
+  return hasPriv ? "active" : "none";
+}
+
+async function setSecureItem(key: string, value: string): Promise<void> {
+  if (Platform.OS === "web") {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(key, value);
+    }
+    return;
+  }
+  await SecureStore.setItemAsync(key, value);
+}
+
+async function getSecureItem(key: string): Promise<string | null> {
+  try {
+    if (Platform.OS === "web") {
+      return typeof window !== "undefined"
+        ? window.localStorage.getItem(key)
+        : null;
+    }
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
+async function deleteSecureItem(key: string): Promise<void> {
+  try {
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined") {
+        window.localStorage.removeItem(key);
+      }
+      return;
+    }
+    await SecureStore.deleteItemAsync(key);
+  } catch {
+    // Ignore delete failure
+  }
+}
+
+export function getCachedDecryptedText(messageId: string): string | null {
+  return decryptedTextCache.get(messageId) ?? null;
+}
+
+export function setCachedDecryptedText(
+  messageId: string,
+  plaintext: string
+): void {
+  decryptedTextCache.set(messageId, plaintext);
+}
+
+export function clearCachedDecryptedTextForMessage(messageId: string): void {
+  decryptedTextCache.delete(messageId);
+}
+
+export function clearDecryptedTextCache(): void {
+  decryptedTextCache.clear();
+}
+
+export function decryptMessageWithCache(params: {
+  message: ChatMessage;
+  peerPublicKeyB64: string;
+  myPrivateKey: Uint8Array;
+}): ChatMessage {
+  const { message, peerPublicKeyB64, myPrivateKey } = params;
+  if (!message.is_e2ee) return message;
+  if (message.body !== null) {
+    decryptedTextCache.set(message.id, message.body);
+    return message;
+  }
+  const cached = decryptedTextCache.get(message.id);
+  if (cached !== undefined) {
+    return { ...message, body: cached };
+  }
+  const res = decryptDirectMessagePayload({
+    message,
+    peerPublicKeyB64,
+    myPrivateKey,
+  });
+  if (!res) return message;
+  decryptedTextCache.set(message.id, res.plaintext);
+  return { ...message, body: res.plaintext };
+}
 
 function privateKeyStorageKey(userId: string): string {
   return `${PRIV_KEY_PREFIX}${userId}`;
@@ -68,16 +226,29 @@ export async function setupNewDeviceE2EE(
   const { publicKeyB64, privateKeyB64 } = generateKeyPairBase64();
   const privateKeyBytes = decodeBase64(privateKeyB64);
 
-  const wrapped = await wrapPrivateKeyWithSecret(privateKeyBytes, secret);
-  await uploadPublicKey(publicKeyB64);
-  await upsertKeyBackup({
-    method: "pin",
-    wrapped_private_key: wrapped.wrapped_private_key,
-    salt: wrapped.salt,
-  });
-
   await setPrivateKeyBase64(userId, privateKeyB64);
   await upsertPublicKey(userId, publicKeyB64, new Date().toISOString());
+  await uploadPublicKey(publicKeyB64);
+  await setSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`, "1");
+  emitBackupStatus(userId, "pending");
+
+  // Wrap and upload encrypted backup in the background so UI unlocks immediately
+  void (async () => {
+    try {
+      const wrapped = await wrapPrivateKeyWithSecret(privateKeyBytes, secret);
+      await upsertKeyBackup({
+        method: "pin",
+        wrapped_private_key: wrapped.wrapped_private_key,
+        salt: wrapped.salt,
+      });
+      await deleteSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`);
+      emitBackupStatus(userId, "active");
+    } catch (err) {
+      console.warn("Background key backup failed:", err);
+      emitBackupStatus(userId, "error");
+    }
+  })();
+
   return { publicKeyB64 };
 }
 
@@ -105,6 +276,8 @@ export async function unlockDeviceFromBackup(params: {
   const { encodeBase64 } = await import("tweetnacl-util");
   await setPrivateKeyBase64(params.userId, encodeBase64(privateKey));
   await upsertPublicKey(params.userId, publicKeyB64, new Date().toISOString());
+  await deleteSecureItem(`${BACKUP_PENDING_PREFIX}${params.userId}`);
+  emitBackupStatus(params.userId, "active");
   return { publicKeyB64 };
 }
 

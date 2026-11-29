@@ -341,3 +341,41 @@ export async function updateAdminReportStatus(
     }
   );
 }
+
+export async function deleteChatMessage(
+  messageId: string,
+  scope: "me" | "everyone"
+): Promise<{ message_id: string; scope: "me" | "everyone"; deleted_at: string | null }> {
+  return request<{
+    message_id: string;
+    scope: "me" | "everyone";
+    deleted_at: string | null;
+  }>(
+    `/chat/messages/${encodeURIComponent(messageId)}?scope=${scope}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function registerPushToken(payload: {
+  expo_push_token: string;
+  platform: "ios" | "android" | "web";
+}): Promise<{ id: string; expo_push_token: string; platform: string }> {
+  return request<{ id: string; expo_push_token: string; platform: string }>(
+    "/chat/push-token",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function unregisterPushToken(
+  expoPushToken?: string
+): Promise<void> {
+  const qs = expoPushToken
+    ? `?expo_push_token=${encodeURIComponent(expoPushToken)}`
+    : "";
+  await request<unknown>(`/chat/push-token${qs}`, {
+    method: "DELETE",
+  });
+}

@@ -42,6 +42,9 @@ class ChatRealtimeManager:
     def realtime_mode(self) -> str:
         return "redis" if self._redis is not None else "memory"
 
+    def is_user_connected(self, user_id: UUID) -> bool:
+        return bool(self._user_sockets.get(user_id))
+
     async def check_rate_limit(
         self, key: str, limit: int, window_seconds: int
     ) -> bool:

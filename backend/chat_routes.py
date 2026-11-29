@@ -1,10 +1,11 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, require_roles
@@ -13,16 +14,19 @@ from app.models import (
     Conversation,
     ConversationMember,
     Message,
+    MessageHiddenFor,
     MessageReport,
     User,
     UserKey,
     UserKeyBackup,
+    UserPushToken,
 )
 from chat_crypto import (
     decrypt_server_message,
     encrypt_server_message,
     verify_franking_tag,
 )
+from chat_push import build_expo_push_messages, send_expo_push_notifications
 from chat_realtime import chat_realtime_manager
 
 router = APIRouter()
@@ -126,6 +130,8 @@ class MessageOut(BaseModel):
     franking_tag: str | None = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     reply_to_id: UUID | None = None
+    deleted_at: datetime | None = None
+    deleted_by: UUID | None = None
     created_at: datetime
 
 
@@ -201,6 +207,27 @@ class UpdateReportStatusRequest(BaseModel):
     status: Literal["pending", "reviewed", "resolved"]
 
 
+class DeleteMessageOut(BaseModel):
+    message_id: UUID
+    scope: Literal["me", "everyone"]
+    deleted_at: datetime | None = None
+
+
+class PushTokenUpsertRequest(BaseModel):
+    expo_push_token: str = Field(..., min_length=10, max_length=512)
+    platform: Literal["ios", "android", "web"]
+
+
+class PushTokenOut(BaseModel):
+    id: UUID
+    user_id: UUID
+    expo_push_token: str
+    platform: str
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -208,6 +235,25 @@ class UpdateReportStatusRequest(BaseModel):
 
 def _serialize_message(msg: Message) -> MessageOut:
     """Serialize a Message ORM row; decrypt server-side only when is_e2ee=False."""
+    if msg.deleted_at is not None:
+        return MessageOut(
+            id=msg.id,
+            conversation_id=msg.conversation_id,
+            sender_id=msg.sender_id,
+            is_e2ee=msg.is_e2ee,
+            body=None,
+            body_ciphertext="",
+            wrapped_msg_key=None,
+            key_nonce=None,
+            body_nonce=None,
+            franking_tag=None,
+            attachments=[],
+            reply_to_id=msg.reply_to_id,
+            deleted_at=msg.deleted_at,
+            deleted_by=msg.deleted_by,
+            created_at=msg.created_at,
+        )
+
     plaintext_body: str | None = None
     if not msg.is_e2ee:
         if not msg.body_nonce:
@@ -241,6 +287,8 @@ def _serialize_message(msg: Message) -> MessageOut:
         franking_tag=msg.franking_tag,
         attachments=list(msg.attachments or []),
         reply_to_id=msg.reply_to_id,
+        deleted_at=msg.deleted_at,
+        deleted_by=msg.deleted_by,
         created_at=msg.created_at,
     )
 
@@ -490,7 +538,11 @@ async def list_conversations(
     for mem, usr in members_rows:
         members_by_conv.setdefault(mem.conversation_id, []).append((mem, usr))
 
-    # Fetch latest message per conversation using ROW_NUMBER() window function
+    hidden_subq = select(MessageHiddenFor.message_id).where(
+        MessageHiddenFor.user_id == current_user.id
+    )
+
+    # Fetch latest visible message per conversation using ROW_NUMBER() window function
     ranked_subq = (
         select(
             Message.id.label("msg_id"),
@@ -501,7 +553,10 @@ async def list_conversations(
             )
             .label("rn"),
         )
-        .where(Message.conversation_id.in_(conv_ids))
+        .where(
+            Message.conversation_id.in_(conv_ids),
+            ~Message.id.in_(hidden_subq),
+        )
         .subquery()
     )
     latest_msgs_stmt = (
@@ -514,7 +569,7 @@ async def list_conversations(
         for m in (await db.execute(latest_msgs_stmt)).scalars().all()
     }
 
-    # Fetch unread counts (messages newer than caller's last_read_at, excluding self)
+    # Fetch unread counts (visible messages newer than caller's last_read_at, excluding self)
     my_member_alias = ConversationMember
     unread_stmt = (
         select(Message.conversation_id, func.count(Message.id))
@@ -529,6 +584,8 @@ async def list_conversations(
             Message.conversation_id.in_(conv_ids),
             Message.created_at > my_member_alias.last_read_at,
             Message.sender_id != current_user.id,
+            Message.deleted_at.is_(None),
+            ~Message.id.in_(hidden_subq),
         )
         .group_by(Message.conversation_id)
     )
@@ -685,12 +742,17 @@ async def get_or_create_dm(
         )
         my_member = my_mem_res.scalar_one()
 
+    hidden_subq = select(MessageHiddenFor.message_id).where(
+        MessageHiddenFor.user_id == current_user.id
+    )
     unread_cnt = (
         await db.execute(
             select(func.count(Message.id)).where(
                 Message.conversation_id == existing_conv.id,
                 Message.created_at > my_member.last_read_at,
                 Message.sender_id != current_user.id,
+                Message.deleted_at.is_(None),
+                ~Message.id.in_(hidden_subq),
             )
         )
     ).scalar_one()
@@ -698,7 +760,10 @@ async def get_or_create_dm(
     latest_msg = (
         await db.execute(
             select(Message)
-            .where(Message.conversation_id == existing_conv.id)
+            .where(
+                Message.conversation_id == existing_conv.id,
+                ~Message.id.in_(hidden_subq),
+            )
             .order_by(Message.created_at.desc())
             .limit(1)
         )
@@ -864,7 +929,13 @@ async def list_messages(
 ):
     await _get_conversation_and_membership(db, conversation_id, current_user.id)
 
-    stmt = select(Message).where(Message.conversation_id == conversation_id)
+    hidden_subq = select(MessageHiddenFor.message_id).where(
+        MessageHiddenFor.user_id == current_user.id
+    )
+    stmt = select(Message).where(
+        Message.conversation_id == conversation_id,
+        ~Message.id.in_(hidden_subq),
+    )
     if before is not None:
         stmt = stmt.where(Message.created_at < _normalize_utc(before))
 
@@ -885,6 +956,7 @@ async def list_messages(
 async def send_message(
     conversation_id: UUID,
     body: SendMessageRequest,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -982,7 +1054,180 @@ async def send_message(
             "message": serialized.model_dump(mode="json"),
         }
     )
+
+    # Dispatch Expo push notifications asynchronously to unmuted offline members
+    push_rows = (
+        await db.execute(
+            select(ConversationMember.user_id, UserPushToken.expo_push_token)
+            .join(
+                UserPushToken,
+                UserPushToken.user_id == ConversationMember.user_id,
+            )
+            .where(
+                ConversationMember.conversation_id == conv.id,
+                ConversationMember.is_muted.is_(False),
+                ConversationMember.user_id != current_user.id,
+            )
+        )
+    ).all()
+    offline_tokens = [
+        tok
+        for uid, tok in push_rows
+        if not chat_realtime_manager.is_user_connected(uid)
+    ]
+    if offline_tokens:
+        push_payloads = build_expo_push_messages(
+            offline_tokens,
+            conversation_id=conv.id,
+            conversation_title=conv.title,
+            sender_name=current_user.full_name,
+            is_e2ee=conv.is_e2ee,
+            plaintext_preview=None if conv.is_e2ee else body.plaintext,
+        )
+        background_tasks.add_task(send_expo_push_notifications, push_payloads)
+
     return serialized
+
+
+@router.delete("/messages/{message_id}", response_model=DeleteMessageOut)
+async def delete_message(
+    message_id: UUID,
+    scope: Literal["me", "everyone"] = Query(default="me"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg = (
+        await db.execute(select(Message).where(Message.id == message_id))
+    ).scalar_one_or_none()
+    if msg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found",
+        )
+
+    _, member = await _get_conversation_and_membership(
+        db, msg.conversation_id, current_user.id
+    )
+
+    if scope == "me":
+        existing_hidden = (
+            await db.execute(
+                select(MessageHiddenFor).where(
+                    MessageHiddenFor.message_id == msg.id,
+                    MessageHiddenFor.user_id == current_user.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_hidden is None:
+            db.add(
+                MessageHiddenFor(
+                    message_id=msg.id,
+                    user_id=current_user.id,
+                )
+            )
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+        return DeleteMessageOut(message_id=msg.id, scope="me", deleted_at=None)
+
+    # scope == "everyone"
+    now = datetime.now(timezone.utc)
+    is_sender_within_24h = msg.sender_id == current_user.id and (
+        now - _normalize_utc(msg.created_at)
+    ) <= timedelta(hours=24)
+    is_admin = member.role == "admin" or current_user.role == "super_admin"
+
+    if not (is_sender_within_24h or is_admin):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the sender (within 24h) or an admin can delete for everyone",
+        )
+
+    if msg.deleted_at is None:
+        msg.deleted_at = now
+        msg.deleted_by = current_user.id
+        msg.body_ciphertext = ""
+        msg.wrapped_msg_key = None
+        msg.key_nonce = None
+        msg.body_nonce = None
+        msg.franking_tag = None
+        msg.attachments = []
+        await db.commit()
+        await db.refresh(msg)
+
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "message_deleted",
+            "conversation_id": str(msg.conversation_id),
+            "message_id": str(msg.id),
+            "deleted_at": msg.deleted_at.isoformat(),
+            "deleted_by": str(current_user.id),
+        }
+    )
+    return DeleteMessageOut(
+        message_id=msg.id,
+        scope="everyone",
+        deleted_at=msg.deleted_at,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Expo Push Tokens
+# ---------------------------------------------------------------------------
+
+
+@router.put("/push-token", response_model=PushTokenOut)
+async def register_push_token(
+    body: PushTokenUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    token_str = body.expo_push_token.strip()
+    existing = (
+        await db.execute(
+            select(UserPushToken).where(
+                UserPushToken.expo_push_token == token_str
+            )
+        )
+    ).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+
+    if existing is not None:
+        existing.user_id = current_user.id
+        existing.platform = body.platform
+        existing.updated_at = now
+        row = existing
+    else:
+        row = UserPushToken(
+            user_id=current_user.id,
+            expo_push_token=token_str,
+            platform=body.platform,
+            updated_at=now,
+        )
+        db.add(row)
+
+    await db.commit()
+    await db.refresh(row)
+    return row
+
+
+@router.delete("/push-token", status_code=status.HTTP_204_NO_CONTENT)
+async def unregister_push_token(
+    expo_push_token: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = delete(UserPushToken).where(
+        UserPushToken.user_id == current_user.id
+    )
+    if expo_push_token:
+        stmt = stmt.where(
+            UserPushToken.expo_push_token == expo_push_token.strip()
+        )
+    await db.execute(stmt)
+    await db.commit()
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1012,6 +1257,11 @@ async def report_message(
     await _get_conversation_and_membership(
         db, msg.conversation_id, current_user.id
     )
+    if msg.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot report a message that has been deleted",
+        )
 
     if msg.is_e2ee:
         if body.revealed_plaintext is None or not body.reveal_key_b64:
