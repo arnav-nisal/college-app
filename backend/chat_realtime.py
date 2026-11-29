@@ -36,6 +36,37 @@ class ChatRealtimeManager:
         self._conversation_sockets: dict[UUID, set[WebSocket]] = {}
         self._last_presence_refresh: dict[UUID, float] = {}
         self._last_typing_publish: dict[tuple[UUID, UUID], float] = {}
+        self._local_rate_limits: dict[str, tuple[int, float]] = {}
+
+    @property
+    def realtime_mode(self) -> str:
+        return "redis" if self._redis is not None else "memory"
+
+    async def check_rate_limit(
+        self, key: str, limit: int, window_seconds: int
+    ) -> bool:
+        """Increment fixed-window counter via Redis INCR+EXPIRE or in-memory fallback."""
+        if self._redis is not None:
+            try:
+                count = await self._redis.incr(key)
+                if count == 1:
+                    await self._redis.expire(key, window_seconds)
+                return int(count) <= limit
+            except Exception as exc:
+                logger.warning(
+                    "Redis rate-limit check failed (%s); falling back to memory",
+                    exc,
+                )
+
+        now = time.monotonic()
+        current = self._local_rate_limits.get(key)
+        if current is None or now >= current[1]:
+            self._local_rate_limits[key] = (1, now + window_seconds)
+            return True
+
+        next_count = current[0] + 1
+        self._local_rate_limits[key] = (next_count, current[1])
+        return next_count <= limit
 
     async def startup(self) -> None:
         """Initialize Redis client and background Pub/Sub listener when REDIS_URL is set."""

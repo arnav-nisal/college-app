@@ -1,11 +1,31 @@
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { OnboardingPayload, TokenResponse, User } from "../types/auth";
+import {
+  ChatMessage,
+  ConversationItem,
+  ConversationListOut,
+  CreateReportPayload,
+  KeyBackupListOut,
+  KeyBackupMethod,
+  KeyBackupOut,
+  MessageListOut,
+  MessageReport,
+  PublicKeyOut,
+  ReportListOut,
+  ReportStatus,
+  SendMessagePayload,
+  UserSearchListOut,
+} from "../types/chat";
 
 const TOKEN_KEY = "despu_auth_token";
 const BASE_URL = (
   process.env.EXPO_PUBLIC_API_URL || "http://localhost:8000"
 ).replace(/\/$/, "");
+
+export function getApiBaseUrl(): string {
+  return BASE_URL;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -164,4 +184,160 @@ export async function completeOnboarding(
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+}
+
+// ---------------------------------------------------------------------------
+// Chat & E2EE API Endpoints
+// ---------------------------------------------------------------------------
+
+export async function uploadPublicKey(publicKey: string): Promise<PublicKeyOut> {
+  return request<PublicKeyOut>("/chat/keys", {
+    method: "PUT",
+    body: JSON.stringify({ public_key: publicKey }),
+  });
+}
+
+export async function fetchUserPublicKey(
+  userId: string
+): Promise<PublicKeyOut> {
+  return request<PublicKeyOut>(`/chat/keys/${encodeURIComponent(userId)}`, {
+    method: "GET",
+  });
+}
+
+export async function upsertKeyBackup(payload: {
+  method: KeyBackupMethod;
+  wrapped_private_key: string;
+  salt: string;
+  prf_credential_id?: string | null;
+}): Promise<KeyBackupOut> {
+  return request<KeyBackupOut>("/chat/keys/backup", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchKeyBackups(): Promise<KeyBackupListOut> {
+  return request<KeyBackupListOut>("/chat/keys/backup", {
+    method: "GET",
+  });
+}
+
+export async function updateDmSettings(
+  dmEnabled: boolean
+): Promise<{ dm_enabled: boolean }> {
+  return request<{ dm_enabled: boolean }>("/chat/settings/dm", {
+    method: "PATCH",
+    body: JSON.stringify({ dm_enabled: dmEnabled }),
+  });
+}
+
+export async function searchChatUsers(
+  query: string,
+  limit = 20
+): Promise<UserSearchListOut> {
+  const params = new URLSearchParams({
+    q: query,
+    limit: String(limit),
+  });
+  return request<UserSearchListOut>(`/chat/users/search?${params.toString()}`, {
+    method: "GET",
+  });
+}
+
+export async function fetchConversations(
+  tab: "groups" | "dms"
+): Promise<ConversationListOut> {
+  return request<ConversationListOut>(`/chat/conversations?tab=${tab}`, {
+    method: "GET",
+  });
+}
+
+export async function getOrCreateDm(
+  recipientId: string
+): Promise<ConversationItem> {
+  return request<ConversationItem>("/chat/conversations/dm", {
+    method: "POST",
+    body: JSON.stringify({ recipient_id: recipientId }),
+  });
+}
+
+export async function createGroupOrBroadcast(payload: {
+  type: "group" | "broadcast";
+  title: string;
+  member_ids?: string[];
+  poster_ids?: string[];
+}): Promise<ConversationItem> {
+  return request<ConversationItem>("/chat/conversations/group", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function markConversationRead(
+  conversationId: string
+): Promise<{ conversation_id: string; last_read_at: string }> {
+  return request<{ conversation_id: string; last_read_at: string }>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/read`,
+    { method: "POST" }
+  );
+}
+
+export async function fetchMessages(
+  conversationId: string,
+  before?: string | null,
+  limit = 50
+): Promise<MessageListOut> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (before) {
+    params.set("before", before);
+  }
+  return request<MessageListOut>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/messages?${params.toString()}`,
+    { method: "GET" }
+  );
+}
+
+export async function sendChatMessage(
+  conversationId: string,
+  payload: SendMessagePayload
+): Promise<ChatMessage> {
+  return request<ChatMessage>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function reportChatMessage(
+  payload: CreateReportPayload
+): Promise<MessageReport> {
+  return request<MessageReport>("/chat/reports", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminReports(
+  statusFilter?: ReportStatus
+): Promise<ReportListOut> {
+  const query = statusFilter ? `?status=${statusFilter}` : "";
+  return request<ReportListOut>(`/chat/admin/reports${query}`, {
+    method: "GET",
+  });
+}
+
+export async function updateAdminReportStatus(
+  reportId: string,
+  status: ReportStatus
+): Promise<MessageReport> {
+  return request<MessageReport>(
+    `/chat/admin/reports/${encodeURIComponent(reportId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }
+  );
 }

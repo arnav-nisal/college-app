@@ -1,3 +1,4 @@
+import "react-native-get-random-values";
 import React, { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
@@ -59,6 +60,11 @@ function RouteGate() {
         <Stack.Screen name="faculty-login" options={{ headerShown: false }} />
         <Stack.Screen name="onboarding" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="chat/[id]" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="moderation-reports"
+          options={{ headerShown: false }}
+        />
       </Stack>
     </>
   );

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, require_roles
@@ -69,6 +69,19 @@ class KeyBackupOut(BaseModel):
 
 class KeyBackupListOut(BaseModel):
     backups: list[KeyBackupOut]
+
+
+class UserSearchResultOut(BaseModel):
+    id: UUID
+    name: str
+    email: str
+    role: str
+    dm_enabled: bool
+    has_public_key: bool
+
+
+class UserSearchListOut(BaseModel):
+    users: list[UserSearchResultOut]
 
 
 class DmSettingsPatchRequest(BaseModel):
@@ -339,12 +352,68 @@ async def list_my_key_backups(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    allowed = await chat_realtime_manager.check_rate_limit(
+        f"rl:key_backup:{current_user.id}",
+        limit=10,
+        window_seconds=15 * 60,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many key backup requests. Please wait 15 minutes and try again.",
+        )
+
     res = await db.execute(
         select(UserKeyBackup)
         .where(UserKeyBackup.user_id == current_user.id)
         .order_by(UserKeyBackup.created_at.asc())
     )
     return KeyBackupListOut(backups=list(res.scalars().all()))
+
+
+@router.get("/users/search", response_model=UserSearchListOut)
+async def search_chat_users(
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=20, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    term = q.strip()
+    stmt = (
+        select(User, UserKey.user_id)
+        .outerjoin(UserKey, UserKey.user_id == User.id)
+        .where(User.id != current_user.id)
+    )
+    if term:
+        escaped = (
+            term.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = f"%{escaped}%"
+        stmt = stmt.where(
+            or_(
+                User.full_name.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+                User.college_id.ilike(pattern, escape="\\"),
+            )
+        )
+
+    stmt = stmt.order_by(User.full_name.asc()).limit(limit)
+    rows = (await db.execute(stmt)).all()
+    return UserSearchListOut(
+        users=[
+            UserSearchResultOut(
+                id=usr.id,
+                name=usr.full_name,
+                email=usr.email,
+                role=usr.role,
+                dm_enabled=usr.dm_enabled,
+                has_public_key=key_uid is not None,
+            )
+            for usr, key_uid in rows
+        ]
+    )
 
 
 @router.get("/keys/{user_id}", response_model=PublicKeyOut)

@@ -41,6 +41,14 @@ app.include_router(chat_router, prefix="/chat", tags=["chat"])
 app.include_router(chat_realtime_router, tags=["chat-ws"])
 
 
+@app.api_route("/", methods=["GET", "HEAD"])
+def root_status():
+    return {"service": "despu-connect", "status": "ok"}
+
+
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "realtime_mode": chat_realtime_manager.realtime_mode,
+    }
