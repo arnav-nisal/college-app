@@ -35,4 +35,5 @@ export interface OnboardingPayload {
   semester?: string | null;
   division?: string | null;
   bio?: string | null;
+  dm_enabled?: boolean;
 }

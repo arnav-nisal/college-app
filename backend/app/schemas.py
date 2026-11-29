@@ -71,3 +71,6 @@ class OnboardingRequest(BaseModel):
     bio: str | None = Field(
         default=None, max_length=280, description="Personal bio"
     )
+    dm_enabled: bool | None = Field(
+        default=None, description="Whether direct messaging is enabled"
+    )

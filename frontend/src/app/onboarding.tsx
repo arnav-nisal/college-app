@@ -14,29 +14,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
-
-const SOET_PROGRAMS = [
-  "B.Tech Computer Science & Engineering",
-  "B.Tech CSE (AI & Data Science)",
-  "B.Tech Electronics & Communication",
-  "B.Tech ECE (AI & Machine Learning)",
-];
-
-const SOET_YEARS = [
-  "First Year",
-  "Second Year",
-  "Third Year",
-  "Fourth Year",
-];
-
-const SOET_SEMESTER_MAP: Record<string, string[]> = {
-  "First Year": ["Semester 1", "Semester 2"],
-  "Second Year": ["Semester 3", "Semester 4"],
-  "Third Year": ["Semester 5", "Semester 6"],
-  "Fourth Year": ["Semester 7", "Semester 8"],
-};
-
-const SOET_DIVISIONS = ["Div A", "Div B", "Div C", "Div D"];
+import {
+  SOET_DEPARTMENT,
+  SOET_DIVISIONS,
+  SOET_PROGRAMS,
+  SOET_SEMESTER_MAP,
+  SOET_YEARS,
+} from "../constants/academics";
 
 export default function OnboardingScreen() {
   const { user, updateProfile, signOut } = useAuth();
@@ -96,7 +80,7 @@ export default function OnboardingScreen() {
       await updateProfile({
         college_id: extractedPrn || undefined,
         program,
-        department: "School of Engineering & Technology (SOET)",
+        department: SOET_DEPARTMENT,
         academic_year: academicYear,
         semester,
         division,
