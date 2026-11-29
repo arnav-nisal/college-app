@@ -1,0 +1,1026 @@
+from datetime import datetime, timezone
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import get_current_user, require_roles
+from app.database import get_db
+from app.models import (
+    Conversation,
+    ConversationMember,
+    Message,
+    MessageReport,
+    User,
+    UserKey,
+    UserKeyBackup,
+)
+from chat_crypto import (
+    decrypt_server_message,
+    encrypt_server_message,
+    verify_franking_tag,
+)
+from chat_realtime import chat_realtime_manager
+
+router = APIRouter()
+
+FACULTY_ADMIN_ROLES = ("staff", "head", "admin", "super_admin")
+BROADCAST_POSTER_CONVERSATION_ROLES = ("poster", "admin")
+
+
+# ---------------------------------------------------------------------------
+# Pydantic Schemas (strictly snake_case)
+# ---------------------------------------------------------------------------
+
+
+class PublicKeyUpsertRequest(BaseModel):
+    public_key: str = Field(..., min_length=1, max_length=8192)
+
+
+class PublicKeyOut(BaseModel):
+    user_id: UUID
+    public_key: str
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class KeyBackupUpsertRequest(BaseModel):
+    method: Literal["pin", "passkey_prf"]
+    wrapped_private_key: str = Field(..., min_length=1, max_length=16384)
+    salt: str = Field(..., min_length=1, max_length=512)
+    prf_credential_id: str | None = Field(default=None, max_length=1024)
+
+
+class KeyBackupOut(BaseModel):
+    id: UUID
+    user_id: UUID
+    method: Literal["pin", "passkey_prf"]
+    wrapped_private_key: str
+    salt: str
+    prf_credential_id: str | None = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class KeyBackupListOut(BaseModel):
+    backups: list[KeyBackupOut]
+
+
+class DmSettingsPatchRequest(BaseModel):
+    dm_enabled: bool
+
+
+class DmSettingsOut(BaseModel):
+    dm_enabled: bool
+
+
+class CreateDmRequest(BaseModel):
+    recipient_id: UUID
+
+
+class CreateGroupRequest(BaseModel):
+    type: Literal["group", "broadcast"]
+    title: str = Field(..., min_length=1, max_length=200)
+    member_ids: list[UUID] = Field(default_factory=list)
+    poster_ids: list[UUID] = Field(default_factory=list)
+
+
+class PeerSummaryOut(BaseModel):
+    id: UUID
+    full_name: str
+    email: str
+    avatar_url: str | None = None
+    role: str
+    college_id: str | None = None
+    dm_enabled: bool
+
+
+class MessageOut(BaseModel):
+    id: UUID
+    conversation_id: UUID
+    sender_id: UUID
+    is_e2ee: bool
+    body: str | None = None
+    body_ciphertext: str
+    wrapped_msg_key: str | None = None
+    key_nonce: str | None = None
+    body_nonce: str | None = None
+    franking_tag: str | None = None
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    reply_to_id: UUID | None = None
+    created_at: datetime
+
+
+class ConversationOut(BaseModel):
+    id: UUID
+    type: Literal["dm", "group", "broadcast"]
+    is_e2ee: bool
+    title: str | None = None
+    created_by: UUID
+    created_at: datetime
+    my_role: str
+    last_read_at: datetime
+    is_muted: bool
+    unread_count: int
+    member_count: int
+    peer: PeerSummaryOut | None = None
+    latest_message: MessageOut | None = None
+
+
+class ConversationListOut(BaseModel):
+    conversations: list[ConversationOut]
+
+
+class ReadReceiptOut(BaseModel):
+    conversation_id: UUID
+    last_read_at: datetime
+
+
+class SendMessageRequest(BaseModel):
+    # Used for non-E2EE group/broadcast messages
+    plaintext: str | None = Field(default=None, max_length=10000)
+    # Used for E2EE 1-on-1 DM messages
+    body_ciphertext: str | None = Field(default=None, max_length=32768)
+    wrapped_msg_key: str | None = Field(default=None, max_length=4096)
+    key_nonce: str | None = Field(default=None, max_length=512)
+    body_nonce: str | None = Field(default=None, max_length=512)
+    franking_tag: str | None = Field(default=None, max_length=256)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    reply_to_id: UUID | None = None
+
+
+class MessageListOut(BaseModel):
+    messages: list[MessageOut]
+    next_cursor: str | None = None
+
+
+class CreateReportRequest(BaseModel):
+    message_id: UUID
+    reason: str = Field(..., min_length=1, max_length=2000)
+    revealed_plaintext: str | None = Field(default=None, max_length=10000)
+    reveal_key_b64: str | None = Field(default=None, max_length=512)
+
+
+class MessageReportOut(BaseModel):
+    id: UUID
+    reporter_id: UUID
+    reported_user_id: UUID
+    message_id: UUID
+    revealed_plaintext: str
+    is_cryptographically_verified: bool
+    reason: str
+    status: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReportListOut(BaseModel):
+    reports: list[MessageReportOut]
+
+
+class UpdateReportStatusRequest(BaseModel):
+    status: Literal["pending", "reviewed", "resolved"]
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _serialize_message(msg: Message) -> MessageOut:
+    """Serialize a Message ORM row; decrypt server-side only when is_e2ee=False."""
+    plaintext_body: str | None = None
+    if not msg.is_e2ee:
+        if not msg.body_nonce:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Corrupted group message missing nonce",
+            )
+        try:
+            plaintext_body = decrypt_server_message(
+                msg.body_ciphertext,
+                msg.body_nonce,
+                msg.conversation_id,
+                msg.sender_id,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to decrypt server-encrypted message",
+            ) from exc
+
+    return MessageOut(
+        id=msg.id,
+        conversation_id=msg.conversation_id,
+        sender_id=msg.sender_id,
+        is_e2ee=msg.is_e2ee,
+        body=plaintext_body,
+        body_ciphertext=msg.body_ciphertext,
+        wrapped_msg_key=msg.wrapped_msg_key,
+        key_nonce=msg.key_nonce,
+        body_nonce=msg.body_nonce,
+        franking_tag=msg.franking_tag,
+        attachments=list(msg.attachments or []),
+        reply_to_id=msg.reply_to_id,
+        created_at=msg.created_at,
+    )
+
+
+async def _get_conversation_and_membership(
+    db: AsyncSession,
+    conversation_id: UUID,
+    user_id: UUID,
+) -> tuple[Conversation, ConversationMember]:
+    conv_res = await db.execute(
+        select(Conversation).where(Conversation.id == conversation_id)
+    )
+    conv = conv_res.scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+
+    mem_res = await db.execute(
+        select(ConversationMember).where(
+            ConversationMember.conversation_id == conversation_id,
+            ConversationMember.user_id == user_id,
+        )
+    )
+    member = mem_res.scalar_one_or_none()
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not a member of this conversation",
+        )
+    return conv, member
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Keys & Multi-Method Backups
+# ---------------------------------------------------------------------------
+
+
+@router.put("/keys", response_model=PublicKeyOut)
+async def upsert_public_key(
+    body: PublicKeyUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(UserKey).where(UserKey.user_id == current_user.id)
+    )
+    existing = res.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if existing is not None:
+        existing.public_key = body.public_key.strip()
+        existing.updated_at = now
+        key_row = existing
+    else:
+        key_row = UserKey(
+            user_id=current_user.id,
+            public_key=body.public_key.strip(),
+            updated_at=now,
+        )
+        db.add(key_row)
+
+    await db.commit()
+    await db.refresh(key_row)
+    return key_row
+
+
+@router.put("/keys/backup", response_model=KeyBackupOut)
+async def upsert_key_backup(
+    body: KeyBackupUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(UserKeyBackup).where(
+            UserKeyBackup.user_id == current_user.id,
+            UserKeyBackup.method == body.method,
+        )
+    )
+    existing = res.scalar_one_or_none()
+    if existing is not None:
+        existing.wrapped_private_key = body.wrapped_private_key
+        existing.salt = body.salt
+        existing.prf_credential_id = body.prf_credential_id
+        backup_row = existing
+    else:
+        backup_row = UserKeyBackup(
+            user_id=current_user.id,
+            method=body.method,
+            wrapped_private_key=body.wrapped_private_key,
+            salt=body.salt,
+            prf_credential_id=body.prf_credential_id,
+        )
+        db.add(backup_row)
+
+    await db.commit()
+    await db.refresh(backup_row)
+    return backup_row
+
+
+@router.get("/keys/backup", response_model=KeyBackupListOut)
+async def list_my_key_backups(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(UserKeyBackup)
+        .where(UserKeyBackup.user_id == current_user.id)
+        .order_by(UserKeyBackup.created_at.asc())
+    )
+    return KeyBackupListOut(backups=list(res.scalars().all()))
+
+
+@router.get("/keys/{user_id}", response_model=PublicKeyOut)
+async def get_user_public_key(
+    user_id: UUID,
+    _: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(UserKey).where(UserKey.user_id == user_id))
+    key_row = res.scalar_one_or_none()
+    if key_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Public key not found for user",
+        )
+    return key_row
+
+
+# ---------------------------------------------------------------------------
+# Privacy Settings
+# ---------------------------------------------------------------------------
+
+
+@router.patch("/settings/dm", response_model=DmSettingsOut)
+async def update_dm_settings(
+    body: DmSettingsPatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    current_user.dm_enabled = body.dm_enabled
+    await db.commit()
+    await db.refresh(current_user)
+    return DmSettingsOut(dm_enabled=current_user.dm_enabled)
+
+
+# ---------------------------------------------------------------------------
+# Conversations (2-Tab Segregated UI)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/conversations", response_model=ConversationListOut)
+async def list_conversations(
+    tab: Literal["groups", "dms"] = Query(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    allowed_types = ("group", "broadcast") if tab == "groups" else ("dm",)
+    conv_stmt = (
+        select(Conversation, ConversationMember)
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Conversation.id,
+        )
+        .where(
+            ConversationMember.user_id == current_user.id,
+            Conversation.type.in_(allowed_types),
+        )
+    )
+    conv_rows = (await db.execute(conv_stmt)).all()
+    if not conv_rows:
+        return ConversationListOut(conversations=[])
+
+    conv_ids = [conv.id for conv, _ in conv_rows]
+
+    # Fetch all members + user info for peer metadata and member counts
+    members_stmt = (
+        select(ConversationMember, User)
+        .join(User, User.id == ConversationMember.user_id)
+        .where(ConversationMember.conversation_id.in_(conv_ids))
+    )
+    members_rows = (await db.execute(members_stmt)).all()
+
+    members_by_conv: dict[UUID, list[tuple[ConversationMember, User]]] = {}
+    for mem, usr in members_rows:
+        members_by_conv.setdefault(mem.conversation_id, []).append((mem, usr))
+
+    # Fetch latest message per conversation using ROW_NUMBER() window function
+    ranked_subq = (
+        select(
+            Message.id.label("msg_id"),
+            func.row_number()
+            .over(
+                partition_by=Message.conversation_id,
+                order_by=Message.created_at.desc(),
+            )
+            .label("rn"),
+        )
+        .where(Message.conversation_id.in_(conv_ids))
+        .subquery()
+    )
+    latest_msgs_stmt = (
+        select(Message)
+        .join(ranked_subq, Message.id == ranked_subq.c.msg_id)
+        .where(ranked_subq.c.rn == 1)
+    )
+    latest_by_conv: dict[UUID, Message] = {
+        m.conversation_id: m
+        for m in (await db.execute(latest_msgs_stmt)).scalars().all()
+    }
+
+    # Fetch unread counts (messages newer than caller's last_read_at, excluding self)
+    my_member_alias = ConversationMember
+    unread_stmt = (
+        select(Message.conversation_id, func.count(Message.id))
+        .join(
+            my_member_alias,
+            and_(
+                my_member_alias.conversation_id == Message.conversation_id,
+                my_member_alias.user_id == current_user.id,
+            ),
+        )
+        .where(
+            Message.conversation_id.in_(conv_ids),
+            Message.created_at > my_member_alias.last_read_at,
+            Message.sender_id != current_user.id,
+        )
+        .group_by(Message.conversation_id)
+    )
+    unread_by_conv: dict[UUID, int] = {
+        cid: int(cnt) for cid, cnt in (await db.execute(unread_stmt)).all()
+    }
+
+    results: list[ConversationOut] = []
+    for conv, my_mem in conv_rows:
+        conv_members = members_by_conv.get(conv.id, [])
+        peer_summary: PeerSummaryOut | None = None
+        if conv.type == "dm":
+            for _, usr in conv_members:
+                if usr.id != current_user.id:
+                    peer_summary = PeerSummaryOut(
+                        id=usr.id,
+                        full_name=usr.full_name,
+                        email=usr.email,
+                        avatar_url=usr.avatar_url,
+                        role=usr.role,
+                        college_id=usr.college_id,
+                        dm_enabled=usr.dm_enabled,
+                    )
+                    break
+
+        latest_msg = latest_by_conv.get(conv.id)
+        serialized_latest = (
+            _serialize_message(latest_msg) if latest_msg is not None else None
+        )
+
+        results.append(
+            ConversationOut(
+                id=conv.id,
+                type=conv.type,  # type: ignore[arg-type]
+                is_e2ee=conv.is_e2ee,
+                title=conv.title,
+                created_by=conv.created_by,
+                created_at=conv.created_at,
+                my_role=my_mem.role,
+                last_read_at=my_mem.last_read_at,
+                is_muted=my_mem.is_muted,
+                unread_count=unread_by_conv.get(conv.id, 0),
+                member_count=len(conv_members),
+                peer=peer_summary,
+                latest_message=serialized_latest,
+            )
+        )
+
+    results.sort(
+        key=lambda c: _normalize_utc(
+            c.latest_message.created_at if c.latest_message else c.created_at
+        ),
+        reverse=True,
+    )
+    return ConversationListOut(conversations=results)
+
+
+@router.post("/conversations/dm", response_model=ConversationOut)
+async def get_or_create_dm(
+    body: CreateDmRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.recipient_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot create a direct message with yourself",
+        )
+
+    recipient_res = await db.execute(
+        select(User).where(User.id == body.recipient_id)
+    )
+    recipient = recipient_res.scalar_one_or_none()
+    if recipient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recipient user not found",
+        )
+
+    if (
+        current_user.role == "student"
+        and recipient.role in ("staff", "head")
+        and not recipient.dm_enabled
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="DMs are currently disabled by this faculty member",
+        )
+
+    # Locate an existing 1-on-1 DM between caller and recipient
+    caller_dm_subq = (
+        select(ConversationMember.conversation_id)
+        .join(
+            Conversation, Conversation.id == ConversationMember.conversation_id
+        )
+        .where(
+            ConversationMember.user_id == current_user.id,
+            Conversation.type == "dm",
+        )
+    )
+    existing_stmt = (
+        select(Conversation)
+        .join(
+            ConversationMember,
+            ConversationMember.conversation_id == Conversation.id,
+        )
+        .where(
+            Conversation.id.in_(caller_dm_subq),
+            ConversationMember.user_id == recipient.id,
+        )
+    )
+    existing_conv = (await db.execute(existing_stmt)).scalar_one_or_none()
+
+    if existing_conv is None:
+        now = datetime.now(timezone.utc)
+        existing_conv = Conversation(
+            type="dm",
+            is_e2ee=True,
+            title=None,
+            created_by=current_user.id,
+            created_at=now,
+        )
+        db.add(existing_conv)
+        await db.flush()
+
+        my_member = ConversationMember(
+            conversation_id=existing_conv.id,
+            user_id=current_user.id,
+            role="member",
+            last_read_at=now,
+        )
+        peer_member = ConversationMember(
+            conversation_id=existing_conv.id,
+            user_id=recipient.id,
+            role="member",
+            last_read_at=now,
+        )
+        db.add_all([my_member, peer_member])
+        await db.commit()
+        await db.refresh(existing_conv)
+
+        chat_realtime_manager.register_user_in_conversation(
+            current_user.id, existing_conv.id
+        )
+        chat_realtime_manager.register_user_in_conversation(
+            recipient.id, existing_conv.id
+        )
+    else:
+        my_mem_res = await db.execute(
+            select(ConversationMember).where(
+                ConversationMember.conversation_id == existing_conv.id,
+                ConversationMember.user_id == current_user.id,
+            )
+        )
+        my_member = my_mem_res.scalar_one()
+
+    unread_cnt = (
+        await db.execute(
+            select(func.count(Message.id)).where(
+                Message.conversation_id == existing_conv.id,
+                Message.created_at > my_member.last_read_at,
+                Message.sender_id != current_user.id,
+            )
+        )
+    ).scalar_one()
+
+    latest_msg = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == existing_conv.id)
+            .order_by(Message.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    return ConversationOut(
+        id=existing_conv.id,
+        type="dm",
+        is_e2ee=existing_conv.is_e2ee,
+        title=existing_conv.title,
+        created_by=existing_conv.created_by,
+        created_at=existing_conv.created_at,
+        my_role=my_member.role,
+        last_read_at=my_member.last_read_at,
+        is_muted=my_member.is_muted,
+        unread_count=int(unread_cnt),
+        member_count=2,
+        peer=PeerSummaryOut(
+            id=recipient.id,
+            full_name=recipient.full_name,
+            email=recipient.email,
+            avatar_url=recipient.avatar_url,
+            role=recipient.role,
+            college_id=recipient.college_id,
+            dm_enabled=recipient.dm_enabled,
+        ),
+        latest_message=(
+            _serialize_message(latest_msg) if latest_msg is not None else None
+        ),
+    )
+
+
+@router.post(
+    "/conversations/group",
+    response_model=ConversationOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_group_or_broadcast(
+    body: CreateGroupRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if (
+        body.type == "broadcast"
+        and current_user.role not in FACULTY_ADMIN_ROLES
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only faculty or admins can create broadcast channels",
+        )
+
+    other_ids = set(body.member_ids) | set(body.poster_ids)
+    other_ids.discard(current_user.id)
+
+    if other_ids:
+        found_users = set(
+            (
+                await db.execute(select(User.id).where(User.id.in_(other_ids)))
+            ).scalars().all()
+        )
+        missing = other_ids - found_users
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more specified member users were not found",
+            )
+
+    now = datetime.now(timezone.utc)
+    conv = Conversation(
+        type=body.type,
+        is_e2ee=False,
+        title=body.title.strip(),
+        created_by=current_user.id,
+        created_at=now,
+    )
+    db.add(conv)
+    await db.flush()
+
+    creator_member = ConversationMember(
+        conversation_id=conv.id,
+        user_id=current_user.id,
+        role="admin",
+        last_read_at=now,
+    )
+    members_to_add: list[ConversationMember] = [creator_member]
+
+    poster_set = set(body.poster_ids) - {current_user.id}
+    for uid in poster_set:
+        members_to_add.append(
+            ConversationMember(
+                conversation_id=conv.id,
+                user_id=uid,
+                role="poster",
+                last_read_at=now,
+            )
+        )
+
+    regular_set = set(body.member_ids) - poster_set - {current_user.id}
+    for uid in regular_set:
+        members_to_add.append(
+            ConversationMember(
+                conversation_id=conv.id,
+                user_id=uid,
+                role="member",
+                last_read_at=now,
+            )
+        )
+
+    db.add_all(members_to_add)
+    await db.commit()
+    await db.refresh(conv)
+
+    for mem in members_to_add:
+        chat_realtime_manager.register_user_in_conversation(mem.user_id, conv.id)
+
+    return ConversationOut(
+        id=conv.id,
+        type=conv.type,  # type: ignore[arg-type]
+        is_e2ee=conv.is_e2ee,
+        title=conv.title,
+        created_by=conv.created_by,
+        created_at=conv.created_at,
+        my_role=creator_member.role,
+        last_read_at=creator_member.last_read_at,
+        is_muted=creator_member.is_muted,
+        unread_count=0,
+        member_count=len(members_to_add),
+        peer=None,
+        latest_message=None,
+    )
+
+
+@router.post("/conversations/{conversation_id}/read", response_model=ReadReceiptOut)
+async def mark_conversation_read(
+    conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    now = datetime.now(timezone.utc)
+    member.last_read_at = now
+    await db.commit()
+    return ReadReceiptOut(conversation_id=conversation_id, last_read_at=now)
+
+
+# ---------------------------------------------------------------------------
+# Messages (Insert-First, Cursor-Paginated)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/conversations/{conversation_id}/messages",
+    response_model=MessageListOut,
+)
+async def list_messages(
+    conversation_id: UUID,
+    before: datetime | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await _get_conversation_and_membership(db, conversation_id, current_user.id)
+
+    stmt = select(Message).where(Message.conversation_id == conversation_id)
+    if before is not None:
+        stmt = stmt.where(Message.created_at < _normalize_utc(before))
+
+    stmt = stmt.order_by(Message.created_at.desc()).limit(limit)
+    rows = list((await db.execute(stmt)).scalars().all())
+    serialized = [_serialize_message(row) for row in rows]
+    next_cursor = (
+        rows[-1].created_at.isoformat() if len(rows) == limit else None
+    )
+    return MessageListOut(messages=serialized, next_cursor=next_cursor)
+
+
+@router.post(
+    "/conversations/{conversation_id}/messages",
+    response_model=MessageOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def send_message(
+    conversation_id: UUID,
+    body: SendMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv, member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+
+    if conv.type == "broadcast":
+        if (
+            member.role not in BROADCAST_POSTER_CONVERSATION_ROLES
+            and current_user.role not in FACULTY_ADMIN_ROLES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only authorized posters or faculty can post in broadcast channels",
+            )
+
+    if body.reply_to_id is not None:
+        reply_exists = (
+            await db.execute(
+                select(Message.id).where(
+                    Message.id == body.reply_to_id,
+                    Message.conversation_id == conversation_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if reply_exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Replied-to message not found in this conversation",
+            )
+
+    if conv.is_e2ee:
+        if (
+            not body.body_ciphertext
+            or not body.wrapped_msg_key
+            or not body.key_nonce
+            or not body.body_nonce
+            or not body.franking_tag
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "E2EE messages require body_ciphertext, wrapped_msg_key, "
+                    "key_nonce, body_nonce, and franking_tag"
+                ),
+            )
+        msg = Message(
+            conversation_id=conv.id,
+            sender_id=current_user.id,
+            is_e2ee=True,
+            body_ciphertext=body.body_ciphertext,
+            wrapped_msg_key=body.wrapped_msg_key,
+            key_nonce=body.key_nonce,
+            body_nonce=body.body_nonce,
+            franking_tag=body.franking_tag,
+            attachments=body.attachments,
+            reply_to_id=body.reply_to_id,
+            created_at=datetime.now(timezone.utc),
+        )
+    else:
+        if not body.plaintext or not body.plaintext.strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="plaintext is required for group and broadcast messages",
+            )
+        ciphertext_b64, nonce_b64 = encrypt_server_message(
+            body.plaintext, conv.id, current_user.id
+        )
+        msg = Message(
+            conversation_id=conv.id,
+            sender_id=current_user.id,
+            is_e2ee=False,
+            body_ciphertext=ciphertext_b64,
+            wrapped_msg_key=None,
+            key_nonce=None,
+            body_nonce=nonce_b64,
+            franking_tag=None,
+            attachments=body.attachments,
+            reply_to_id=body.reply_to_id,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    # Insert-first into PostgreSQL before publishing to Pub/Sub
+    db.add(msg)
+    member.last_read_at = msg.created_at
+    await db.commit()
+    await db.refresh(msg)
+
+    serialized = _serialize_message(msg)
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "new_message",
+            "conversation_id": str(conv.id),
+            "message": serialized.model_dump(mode="json"),
+        }
+    )
+    return serialized
+
+
+# ---------------------------------------------------------------------------
+# Tamper-Proof Reporting & Superadmin Moderation
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/reports",
+    response_model=MessageReportOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def report_message(
+    body: CreateReportRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    msg = (
+        await db.execute(select(Message).where(Message.id == body.message_id))
+    ).scalar_one_or_none()
+    if msg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found",
+        )
+
+    await _get_conversation_and_membership(
+        db, msg.conversation_id, current_user.id
+    )
+
+    if msg.is_e2ee:
+        if body.revealed_plaintext is None or not body.reveal_key_b64:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="E2EE message reports require revealed_plaintext and reveal_key_b64",
+            )
+        is_verified = verify_franking_tag(
+            body.reveal_key_b64,
+            msg.conversation_id,
+            msg.sender_id,
+            body.revealed_plaintext,
+            msg.franking_tag,
+        )
+        plaintext_to_store = body.revealed_plaintext
+    else:
+        if not msg.body_nonce:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Corrupted group message missing nonce",
+            )
+        plaintext_to_store = decrypt_server_message(
+            msg.body_ciphertext,
+            msg.body_nonce,
+            msg.conversation_id,
+            msg.sender_id,
+        )
+        is_verified = True
+
+    report = MessageReport(
+        reporter_id=current_user.id,
+        reported_user_id=msg.sender_id,
+        message_id=msg.id,
+        revealed_plaintext=plaintext_to_store,
+        is_cryptographically_verified=is_verified,
+        reason=body.reason.strip(),
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(report)
+    await db.commit()
+    await db.refresh(report)
+    return report
+
+
+@router.get("/admin/reports", response_model=ReportListOut)
+async def list_reports_for_superadmin(
+    status_filter: Literal["pending", "reviewed", "resolved"] | None = Query(
+        default=None, alias="status"
+    ),
+    _: User = Depends(require_roles(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(MessageReport).order_by(MessageReport.created_at.desc())
+    if status_filter is not None:
+        stmt = stmt.where(MessageReport.status == status_filter)
+    reports = list((await db.execute(stmt)).scalars().all())
+    return ReportListOut(reports=reports)
+
+
+@router.patch("/admin/reports/{report_id}", response_model=MessageReportOut)
+async def update_report_status(
+    report_id: UUID,
+    body: UpdateReportStatusRequest,
+    _: User = Depends(require_roles(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    report = (
+        await db.execute(
+            select(MessageReport).where(MessageReport.id == report_id)
+        )
+    ).scalar_one_or_none()
+    if report is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Report not found",
+        )
+    report.status = body.status
+    await db.commit()
+    await db.refresh(report)
+    return report
