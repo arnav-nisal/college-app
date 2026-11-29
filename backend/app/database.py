@@ -145,6 +145,24 @@ async def init_db() -> None:
                 );
                 """,
                 "CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages (conversation_id, created_at DESC);",
+                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;",
+                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by UUID NULL REFERENCES users(id);",
+                """
+                CREATE TABLE IF NOT EXISTS message_hidden_for (
+                    message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    PRIMARY KEY (message_id, user_id)
+                );
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS user_push_tokens (
+                    id UUID PRIMARY KEY,
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expo_push_token TEXT UNIQUE NOT NULL,
+                    platform VARCHAR NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
                 """
                 CREATE TABLE IF NOT EXISTS message_reports (
                     id UUID PRIMARY KEY,

@@ -6,13 +6,39 @@ import {
 } from "tweetnacl-util";
 import { hmac } from "@noble/hashes/hmac.js";
 import { pbkdf2Async } from "@noble/hashes/pbkdf2.js";
+import { scryptAsync } from "@noble/hashes/scrypt.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { ChatMessage } from "../types/chat";
 
-const PBKDF2_ITERATIONS = 100_000;
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
+const SCRYPT_V2_N = 4096;
+const SCRYPT_V3_NATIVE_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_ASYNC_TICK = 10;
+const V2_SCRYPT_PREFIX = "v2:scrypt:";
+const V3_NATIVE_SCRYPT_PREFIX = "v3:native_scrypt:";
 const KEY_LENGTH_BYTES = 32;
 const BACKUP_SALT_BYTES = 16;
+
+export type NativeScryptProvider = (
+  password: Uint8Array,
+  salt: Uint8Array,
+  opts: { N: number; r: number; p: number; dkLen: number }
+) => Promise<Uint8Array>;
+
+let nativeScryptProvider: NativeScryptProvider | null = null;
+
+export function setNativeScryptProvider(
+  provider: NativeScryptProvider | null
+): void {
+  nativeScryptProvider = provider;
+}
+
+export function isNativeScryptActive(): boolean {
+  return nativeScryptProvider !== null;
+}
 
 export function isValidBackupSecret(secret: string): boolean {
   const trimmed = secret.trim();
@@ -34,16 +60,52 @@ export function derivePublicKeyBase64(privateKeyBytes: Uint8Array): string {
   return encodeBase64(nacl.box.keyPair.fromSecretKey(privateKeyBytes).publicKey);
 }
 
+async function deriveScryptKey(
+  passwordBytes: Uint8Array,
+  saltBytes: Uint8Array,
+  n: number,
+  r: number,
+  p: number
+): Promise<Uint8Array> {
+  if (nativeScryptProvider) {
+    try {
+      const derived = await nativeScryptProvider(passwordBytes, saltBytes, {
+        N: n,
+        r,
+        p,
+        dkLen: KEY_LENGTH_BYTES,
+      });
+      if (derived.length === KEY_LENGTH_BYTES) {
+        return derived;
+      }
+    } catch {
+      // Fall back to @noble/hashes JS scrypt if native module fails
+    }
+  }
+  return scryptAsync(passwordBytes, saltBytes, {
+    N: n,
+    r,
+    p,
+    dkLen: KEY_LENGTH_BYTES,
+    asyncTick: SCRYPT_ASYNC_TICK,
+  });
+}
+
 export async function wrapPrivateKeyWithSecret(
   privateKeyBytes: Uint8Array,
   secret: string
 ): Promise<{ wrapped_private_key: string; salt: string }> {
   const saltBytes = nacl.randomBytes(BACKUP_SALT_BYTES);
-  const wrappingKey = await pbkdf2Async(
-    sha256,
+  const useNative = nativeScryptProvider !== null;
+  const n = useNative ? SCRYPT_V3_NATIVE_N : SCRYPT_V2_N;
+  const prefix = useNative ? V3_NATIVE_SCRYPT_PREFIX : V2_SCRYPT_PREFIX;
+
+  const wrappingKey = await deriveScryptKey(
     utf8ToBytes(secret),
     saltBytes,
-    { c: PBKDF2_ITERATIONS, dkLen: KEY_LENGTH_BYTES }
+    n,
+    SCRYPT_R,
+    SCRYPT_P
   );
   const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
   const sealed = nacl.secretbox(privateKeyBytes, nonce, wrappingKey);
@@ -54,18 +116,55 @@ export async function wrapPrivateKeyWithSecret(
 
   return {
     wrapped_private_key: encodeBase64(combined),
-    salt: encodeBase64(saltBytes),
+    salt: `${prefix}${n}:${SCRYPT_R}:${SCRYPT_P}:${encodeBase64(saltBytes)}`,
   };
+}
+
+async function deriveWrappingKeyFromSalt(
+  secret: string,
+  saltStr: string
+): Promise<Uint8Array> {
+  if (
+    saltStr.startsWith(V3_NATIVE_SCRYPT_PREFIX) ||
+    saltStr.startsWith(V2_SCRYPT_PREFIX)
+  ) {
+    const parts = saltStr.split(":");
+    if (parts.length !== 6) {
+      throw new Error("Invalid scrypt backup metadata.");
+    }
+    const n = Number(parts[2]);
+    const r = Number(parts[3]);
+    const p = Number(parts[4]);
+    const saltBytes = decodeBase64(parts[5]);
+    if (
+      !Number.isInteger(n) ||
+      !Number.isInteger(r) ||
+      !Number.isInteger(p) ||
+      n < 2 ||
+      r < 1 ||
+      p < 1 ||
+      saltBytes.length === 0
+    ) {
+      throw new Error("Invalid scrypt parameters in backup.");
+    }
+    return deriveScryptKey(utf8ToBytes(secret), saltBytes, n, r, p);
+  }
+
+  // Legacy v1 PBKDF2 fallback
+  const saltBytes = decodeBase64(saltStr);
+  return pbkdf2Async(sha256, utf8ToBytes(secret), saltBytes, {
+    c: LEGACY_PBKDF2_ITERATIONS,
+    dkLen: KEY_LENGTH_BYTES,
+  });
 }
 
 export async function unwrapPrivateKeyWithSecret(
   wrappedPrivateKeyB64: string,
-  saltB64: string,
+  saltStr: string,
   secret: string,
   expectedPublicKeyB64?: string
 ): Promise<{ privateKey: Uint8Array; publicKeyB64: string }> {
   const combined = decodeBase64(wrappedPrivateKeyB64);
-  const saltBytes = decodeBase64(saltB64);
 
   if (combined.length <= nacl.secretbox.nonceLength) {
     throw new Error("Invalid encrypted backup payload.");
@@ -73,13 +172,7 @@ export async function unwrapPrivateKeyWithSecret(
 
   const nonce = combined.slice(0, nacl.secretbox.nonceLength);
   const sealed = combined.slice(nacl.secretbox.nonceLength);
-
-  const wrappingKey = await pbkdf2Async(
-    sha256,
-    utf8ToBytes(secret),
-    saltBytes,
-    { c: PBKDF2_ITERATIONS, dkLen: KEY_LENGTH_BYTES }
-  );
+  const wrappingKey = await deriveWrappingKeyFromSalt(secret, saltStr);
 
   const privateKey = nacl.secretbox.open(sealed, nonce, wrappingKey);
   if (!privateKey || privateKey.length !== KEY_LENGTH_BYTES) {

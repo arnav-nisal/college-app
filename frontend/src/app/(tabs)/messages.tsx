@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  FlatList,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -27,13 +28,16 @@ import {
   updateDmSettings,
 } from "../../services/api";
 import {
-  decryptDirectMessagePayload,
+  decryptMessageWithCache,
+  getKeyBackupUiStatus,
   getLocalPrivateKey,
   getOrFetchPeerPublicKey,
   hasLocalPrivateKey,
   isValidBackupSecret,
   setupNewDeviceE2EE,
+  subscribeBackupStatus,
   unlockDeviceFromBackup,
+  type KeyBackupUiStatus,
 } from "../../services/chatCrypto";
 import {
   getCachedConversations,
@@ -49,6 +53,98 @@ import type {
 type InboxTab = "groups" | "dms";
 type ComposeMode = "dm" | "group" | "broadcast";
 
+function formatConversationTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function getConversationPreview(conv: ConversationItem): string {
+  if (!conv.latest_message) {
+    return conv.type === "broadcast"
+      ? "Official announcement channel"
+      : "No messages yet";
+  }
+  if (conv.latest_message.deleted_at) {
+    return "This message was deleted";
+  }
+  if (conv.latest_message.body !== null) {
+    return conv.latest_message.body;
+  }
+  return conv.is_e2ee ? "Encrypted message" : "Message";
+}
+
+interface ConversationRowProps {
+  conv: ConversationItem;
+  onPress: (conv: ConversationItem) => void;
+}
+
+const ConversationRow = React.memo(function ConversationRow({
+  conv,
+  onPress,
+}: ConversationRowProps) {
+  const isBroadcast = conv.type === "broadcast";
+  const displayTitle = conv.peer?.full_name || conv.title || "Conversation";
+  const timestamp = formatConversationTime(
+    conv.latest_message?.created_at || conv.created_at
+  );
+
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.convCard, pressed && styles.pressed]}
+      onPress={() => onPress(conv)}
+    >
+      <View
+        style={[
+          styles.convIconBox,
+          isBroadcast
+            ? styles.broadcastIconBox
+            : conv.is_e2ee
+              ? styles.dmIconBox
+              : styles.groupIconBox,
+        ]}
+      >
+        <Ionicons
+          name={
+            isBroadcast
+              ? "megaphone"
+              : conv.is_e2ee
+                ? "lock-closed"
+                : "people"
+          }
+          size={20}
+          color={
+            isBroadcast ? "#F59E0B" : conv.is_e2ee ? "#10B981" : "#38BDF8"
+          }
+        />
+      </View>
+
+      <View style={styles.convBody}>
+        <View style={styles.convTopRow}>
+          <Text style={styles.convTitle} numberOfLines={1}>
+            {displayTitle}
+          </Text>
+          <Text style={styles.convTime}>{timestamp}</Text>
+        </View>
+
+        <View style={styles.convBottomRow}>
+          <Text style={styles.convPreview} numberOfLines={1}>
+            {getConversationPreview(conv)}
+          </Text>
+          {conv.unread_count > 0 && (
+            <View style={styles.unreadBadge}>
+              <Text style={styles.unreadBadgeText}>
+                {conv.unread_count > 99 ? "99+" : conv.unread_count}
+              </Text>
+            </View>
+          )}
+        </View>
+      </View>
+    </Pressable>
+  );
+});
+
 export default function MessagesScreen() {
   const router = useRouter();
   const { user, setDmEnabledLocal } = useAuth();
@@ -60,6 +156,7 @@ export default function MessagesScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dmUnlocked, setDmUnlocked] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<KeyBackupUiStatus>("none");
 
   // Faculty DM toggle state
   const [isTogglingDm, setIsTogglingDm] = useState(false);
@@ -117,19 +214,16 @@ export default function MessagesScreen() {
           const peerPub = await getOrFetchPeerPublicKey(conv.peer.id);
           if (!peerPub) return conv;
 
-          const decrypted = decryptDirectMessagePayload({
+          const decryptedMsg = decryptMessageWithCache({
             message: conv.latest_message,
             peerPublicKeyB64: peerPub,
             myPrivateKey: privKey,
           });
-          if (!decrypted) return conv;
+          if (decryptedMsg === conv.latest_message) return conv;
 
           return {
             ...conv,
-            latest_message: {
-              ...conv.latest_message,
-              body: decrypted.plaintext,
-            },
+            latest_message: decryptedMsg,
           };
         })
       );
@@ -150,6 +244,10 @@ export default function MessagesScreen() {
           if (tab === "groups") setGroups(withDecrypted);
           else setDms(withDecrypted);
           setIsLoading(false);
+          // Yield a frame after cached hydration so tab switch renders smoothly
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve())
+          );
         }
 
         const res = await fetchConversations(tab);
@@ -204,12 +302,48 @@ export default function MessagesScreen() {
       void loadConversations(activeTab, true);
       if (user) {
         void hasLocalPrivateKey(user.id).then(setDmUnlocked);
+        void getKeyBackupUiStatus(user.id).then(setBackupStatus);
       }
     }, [activeTab, loadConversations, user])
   );
 
   useEffect(() => {
+    if (!user) return undefined;
+    return subscribeBackupStatus((uid, nextStatus) => {
+      if (uid === user.id) {
+        setBackupStatus(nextStatus);
+      }
+    });
+  }, [user]);
+
+  useEffect(() => {
     const unsub = chatSocket.subscribe((event) => {
+      if (event.type === "message_deleted") {
+        const markDeletedInList = (prev: ConversationItem[]) =>
+          prev.map((c) => {
+            if (
+              c.id !== event.conversation_id ||
+              !c.latest_message ||
+              c.latest_message.id !== event.message_id
+            ) {
+              return c;
+            }
+            return {
+              ...c,
+              latest_message: {
+                ...c.latest_message,
+                body: null,
+                body_ciphertext: "",
+                deleted_at: event.deleted_at,
+                deleted_by: event.deleted_by,
+              },
+            };
+          });
+        setGroups(markDeletedInList);
+        setDms(markDeletedInList);
+        return;
+      }
+
       if (event.type !== "new_message") return;
       const incoming = event.message;
       const targetTab: InboxTab = incoming.is_e2ee ? "dms" : "groups";
@@ -288,6 +422,10 @@ export default function MessagesScreen() {
     }
 
     setE2eeSubmitting(true);
+    // Yield one frame so the button spinner renders smoothly before scrypt runs
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    );
     try {
       if (existingPinBackup) {
         await unlockDeviceFromBackup({
@@ -334,21 +472,24 @@ export default function MessagesScreen() {
     setComposeOpen(true);
   };
 
-  const navigateToConversation = (conv: ConversationItem) => {
-    router.push({
-      pathname: "/chat/[id]",
-      params: {
-        id: conv.id,
-        title: conv.peer?.full_name || conv.title || "Conversation",
-        type: conv.type,
-        is_e2ee: conv.is_e2ee ? "1" : "0",
-        my_role: conv.my_role,
-        peer_id: conv.peer?.id || "",
-        peer_name: conv.peer?.full_name || "",
-        peer_role: conv.peer?.role || "",
-      },
-    });
-  };
+  const navigateToConversation = useCallback(
+    (conv: ConversationItem) => {
+      router.push({
+        pathname: "/chat/[id]",
+        params: {
+          id: conv.id,
+          title: conv.peer?.full_name || conv.title || "Conversation",
+          type: conv.type,
+          is_e2ee: conv.is_e2ee ? "1" : "0",
+          my_role: conv.my_role,
+          peer_id: conv.peer?.id || "",
+          peer_name: conv.peer?.full_name || "",
+          peer_role: conv.peer?.role || "",
+        },
+      });
+    },
+    [router]
+  );
 
   const handleSelectDmUser = async (target: UserSearchResult) => {
     setComposeError(null);
@@ -421,30 +562,57 @@ export default function MessagesScreen() {
     });
   }, [activeList, searchQuery]);
 
-  const formatTime = (iso?: string | null) => {
-    if (!iso) return "";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  };
+  const convKeyExtractor = useCallback((item: ConversationItem) => item.id, []);
 
-  const getPreviewText = (conv: ConversationItem): string => {
-    if (!conv.latest_message) {
-      return conv.type === "broadcast"
-        ? "Official announcement channel"
-        : "No messages yet";
-    }
-    if (conv.latest_message.body !== null) {
-      return conv.latest_message.body;
-    }
-    return conv.is_e2ee ? "Encrypted message" : "Message";
-  };
+  const renderConversationRow = useCallback(
+    ({ item }: { item: ConversationItem }) => (
+      <ConversationRow conv={item} onPress={navigateToConversation} />
+    ),
+    [navigateToConversation]
+  );
+
+  const handleRefresh = useCallback(() => {
+    setIsRefreshing(true);
+    void loadConversations(activeTab, false);
+  }, [activeTab, loadConversations]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Messages</Text>
+        <View style={styles.headerTitleRow}>
+          <Text style={styles.headerTitle}>Messages</Text>
+          {activeTab === "dms" &&
+            dmUnlocked &&
+            (backupStatus === "pending" || backupStatus === "active") && (
+              <View
+                style={[
+                  styles.backupPill,
+                  backupStatus === "pending"
+                    ? styles.backupPillPending
+                    : styles.backupPillActive,
+                ]}
+              >
+                {backupStatus === "pending" ? (
+                  <ActivityIndicator size="small" color="#F59E0B" />
+                ) : (
+                  <Ionicons name="cloud-done" size={12} color="#10B981" />
+                )}
+                <Text
+                  style={[
+                    styles.backupPillText,
+                    backupStatus === "pending"
+                      ? styles.backupPillTextPending
+                      : styles.backupPillTextActive,
+                  ]}
+                >
+                  {backupStatus === "pending"
+                    ? "Backing up keys..."
+                    : "Backup active"}
+                </Text>
+              </View>
+            )}
+        </View>
         <View style={styles.headerActions}>
           {isSuperAdmin && (
             <Pressable
@@ -579,122 +747,56 @@ export default function MessagesScreen() {
       </View>
 
       {/* Conversations List */}
-      <ScrollView
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={() => {
-              setIsRefreshing(true);
-              void loadConversations(activeTab, false);
-            }}
-            tintColor="#38BDF8"
-          />
-        }
-      >
-        {isLoading && filteredList.length === 0 ? (
-          <View style={styles.centeredBox}>
-            <ActivityIndicator size="small" color="#38BDF8" />
-            <Text style={styles.loadingText}>Syncing conversations...</Text>
-          </View>
-        ) : filteredList.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <View style={styles.emptyIconCircle}>
-              <Ionicons
-                name={
-                  activeTab === "groups"
-                    ? "megaphone-outline"
-                    : "lock-closed-outline"
-                }
-                size={34}
-                color="#38BDF8"
-              />
+      {isLoading && filteredList.length === 0 ? (
+        <View style={styles.centeredBox}>
+          <ActivityIndicator size="small" color="#38BDF8" />
+          <Text style={styles.loadingText}>Syncing conversations...</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={filteredList}
+          keyExtractor={convKeyExtractor}
+          renderItem={renderConversationRow}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={Platform.OS !== "web"}
+          maxToRenderPerBatch={15}
+          windowSize={7}
+          initialNumToRender={12}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor="#38BDF8"
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <View style={styles.emptyIconCircle}>
+                <Ionicons
+                  name={
+                    activeTab === "groups"
+                      ? "megaphone-outline"
+                      : "lock-closed-outline"
+                  }
+                  size={34}
+                  color="#38BDF8"
+                />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {activeTab === "groups"
+                  ? "No Groups or Broadcasts"
+                  : "No Direct Messages"}
+              </Text>
+              <Text style={styles.emptySubtitle}>
+                {activeTab === "groups"
+                  ? "Create a class group or wait for official faculty broadcasts."
+                  : "Tap the compose button above to start an encrypted conversation."}
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>
-              {activeTab === "groups"
-                ? "No Groups or Broadcasts"
-                : "No Direct Messages"}
-            </Text>
-            <Text style={styles.emptySubtitle}>
-              {activeTab === "groups"
-                ? "Create a class group or wait for official faculty broadcasts."
-                : "Tap the compose button above to start an encrypted conversation."}
-            </Text>
-          </View>
-        ) : (
-          filteredList.map((conv) => {
-            const isBroadcast = conv.type === "broadcast";
-            const displayTitle =
-              conv.peer?.full_name || conv.title || "Conversation";
-            const timestamp = formatTime(
-              conv.latest_message?.created_at || conv.created_at
-            );
-
-            return (
-              <Pressable
-                key={conv.id}
-                style={({ pressed }) => [
-                  styles.convCard,
-                  pressed && styles.pressed,
-                ]}
-                onPress={() => navigateToConversation(conv)}
-              >
-                <View
-                  style={[
-                    styles.convIconBox,
-                    isBroadcast
-                      ? styles.broadcastIconBox
-                      : conv.is_e2ee
-                        ? styles.dmIconBox
-                        : styles.groupIconBox,
-                  ]}
-                >
-                  <Ionicons
-                    name={
-                      isBroadcast
-                        ? "megaphone"
-                        : conv.is_e2ee
-                          ? "lock-closed"
-                          : "people"
-                    }
-                    size={20}
-                    color={
-                      isBroadcast
-                        ? "#F59E0B"
-                        : conv.is_e2ee
-                          ? "#10B981"
-                          : "#38BDF8"
-                    }
-                  />
-                </View>
-
-                <View style={styles.convBody}>
-                  <View style={styles.convTopRow}>
-                    <Text style={styles.convTitle} numberOfLines={1}>
-                      {displayTitle}
-                    </Text>
-                    <Text style={styles.convTime}>{timestamp}</Text>
-                  </View>
-
-                  <View style={styles.convBottomRow}>
-                    <Text style={styles.convPreview} numberOfLines={1}>
-                      {getPreviewText(conv)}
-                    </Text>
-                    {conv.unread_count > 0 && (
-                      <View style={styles.unreadBadge}>
-                        <Text style={styles.unreadBadgeText}>
-                          {conv.unread_count > 99 ? "99+" : conv.unread_count}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                </View>
-              </Pressable>
-            );
-          })
-        )}
-      </ScrollView>
+          }
+        />
+      )}
 
       {/* E2EE Setup / Unlock Modal */}
       <Modal
@@ -1080,6 +1182,39 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#F8FAFC",
     letterSpacing: -0.3,
+  },
+  headerTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    flex: 1,
+  },
+  backupPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  backupPillPending: {
+    backgroundColor: "rgba(245, 158, 11, 0.12)",
+    borderColor: "rgba(245, 158, 11, 0.3)",
+  },
+  backupPillActive: {
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    borderColor: "rgba(16, 185, 129, 0.3)",
+  },
+  backupPillText: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  backupPillTextPending: {
+    color: "#FDE68A",
+  },
+  backupPillTextActive: {
+    color: "#10B981",
   },
   headerActions: {
     flexDirection: "row",

@@ -1,11 +1,12 @@
 import { AppState, AppStateStatus } from "react-native";
 import { getApiBaseUrl } from "./api";
 import {
-  decryptDirectMessagePayload,
+  clearCachedDecryptedTextForMessage,
+  decryptMessageWithCache,
   getLocalPrivateKey,
   getOrFetchPeerPublicKey,
 } from "./chatCrypto";
-import { upsertMessages } from "./chatDb";
+import { markCachedMessageDeleted, upsertMessages } from "./chatDb";
 import type { ChatMessage, ChatRealtimeEvent } from "../types/chat";
 
 type SocketListener = (event: ChatRealtimeEvent) => void;
@@ -25,6 +26,7 @@ class ChatSocketManager {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private appStateSub: { remove: () => void } | null = null;
   private listeners = new Set<SocketListener>();
+  private conversationListeners = new Map<string, Set<SocketListener>>();
   private lastTypingSentAt = new Map<string, number>();
 
   connect(token: string, userId: string): void {
@@ -76,6 +78,26 @@ class ChatSocketManager {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  subscribeConversation(
+    conversationId: string,
+    listener: SocketListener
+  ): () => void {
+    let set = this.conversationListeners.get(conversationId);
+    if (!set) {
+      set = new Set<SocketListener>();
+      this.conversationListeners.set(conversationId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.conversationListeners.get(conversationId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.conversationListeners.delete(conversationId);
+      }
     };
   }
 
@@ -226,15 +248,44 @@ class ChatSocketManager {
         ...parsed,
         message: msg,
       };
+      const convSubs = this.conversationListeners.get(parsed.conversation_id);
+      if (convSubs) {
+        for (const listener of convSubs) {
+          listener(normalizedEvent);
+        }
+      }
       for (const listener of this.listeners) {
         listener(normalizedEvent);
       }
       return;
     }
 
-    if (parsed.type === "typing") {
+    if (parsed.type === "message_deleted" && parsed.message_id) {
+      clearCachedDecryptedTextForMessage(parsed.message_id);
+      await markCachedMessageDeleted(
+        parsed.message_id,
+        parsed.deleted_at,
+        parsed.deleted_by
+      );
+      const convSubs = this.conversationListeners.get(parsed.conversation_id);
+      if (convSubs) {
+        for (const listener of convSubs) {
+          listener(parsed);
+        }
+      }
       for (const listener of this.listeners) {
         listener(parsed);
+      }
+      return;
+    }
+
+    if (parsed.type === "typing") {
+      // Only notify listeners subscribed to this specific conversation to avoid inbox re-render storms
+      const convSubs = this.conversationListeners.get(parsed.conversation_id);
+      if (convSubs) {
+        for (const listener of convSubs) {
+          listener(parsed);
+        }
       }
     }
   }
@@ -250,20 +301,16 @@ class ChatSocketManager {
       return msg;
     }
 
-    // For incoming E2EE message from another user, decrypt with sender's public key.
-    // Note: if sender is self (multi-device sync), decrypting requires peer's public key,
-    // which is resolved in the active thread/inbox context if not already cached.
+    // For incoming E2EE message from another user, decrypt with sender's public key
+    // and populate the shared plaintext cache.
     if (msg.sender_id !== this.userId) {
       const senderPub = await getOrFetchPeerPublicKey(msg.sender_id);
       if (senderPub) {
-        const res = decryptDirectMessagePayload({
+        return decryptMessageWithCache({
           message: msg,
           peerPublicKeyB64: senderPub,
           myPrivateKey: myPriv,
         });
-        if (res) {
-          return { ...msg, body: res.plaintext };
-        }
       }
     }
     return msg;

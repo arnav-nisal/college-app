@@ -14,28 +14,174 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import ReanimatedSwipeable, {
+  type SwipeableMethods,
+} from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useAuth } from "../../context/AuthContext";
 import {
   ApiError,
+  deleteChatMessage,
   fetchMessages,
   markConversationRead,
   reportChatMessage,
   sendChatMessage,
 } from "../../services/api";
 import {
-  decryptDirectMessagePayload,
+  clearCachedDecryptedTextForMessage,
+  decryptMessageWithCache,
   encryptDirectMessagePayload,
+  getCachedDecryptedText,
   getLocalPrivateKey,
   getOrFetchPeerPublicKey,
   prepareSingleMessageReportDisclosure,
+  setCachedDecryptedText,
 } from "../../services/chatCrypto";
 import {
+  deleteCachedMessage,
   getCachedConversations,
   getCachedMessages,
+  markCachedMessageDeleted,
   upsertMessages,
 } from "../../services/chatDb";
 import { chatSocket } from "../../services/chatSocket";
 import type { ChatMessage, ConversationType } from "../../types/chat";
+
+function formatMsgTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+interface MessageBubbleProps {
+  item: ChatMessage;
+  isMine: boolean;
+  parentBody: string | null;
+  parentIsMine: boolean;
+  hasParent: boolean;
+  swipeEnabled: boolean;
+  onLongPress: (msg: ChatMessage) => void;
+  onSwipeReply: (msg: ChatMessage) => void;
+}
+
+const MessageBubble = React.memo(function MessageBubble({
+  item,
+  isMine,
+  parentBody,
+  parentIsMine,
+  hasParent,
+  swipeEnabled,
+  onLongPress,
+  onSwipeReply,
+}: MessageBubbleProps) {
+  const swipeableRef = useRef<SwipeableMethods | null>(null);
+  const isDeleted = Boolean(item.deleted_at);
+
+  const displayText = isDeleted
+    ? "This message was deleted"
+    : item.body !== null
+      ? item.body
+      : item.is_e2ee
+        ? "Encrypted message (unlock DMs to read)"
+        : "";
+
+  const renderLeftActions = useCallback(
+    () => (
+      <View style={styles.swipeReplyAction}>
+        <View style={styles.swipeReplyBadge}>
+          <Ionicons name="return-up-back" size={16} color="#38BDF8" />
+        </View>
+      </View>
+    ),
+    []
+  );
+
+  const handleSwipeWillOpen = useCallback(
+    (direction: "left" | "right") => {
+      if (direction === "right") {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+          () => {}
+        );
+        onSwipeReply(item);
+      }
+      swipeableRef.current?.close();
+    },
+    [item, onSwipeReply]
+  );
+
+  const bubbleContent = (
+    <Pressable
+      onLongPress={() => {
+        if (!isDeleted) onLongPress(item);
+      }}
+      delayLongPress={250}
+      style={[
+        styles.bubbleRow,
+        isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
+      ]}
+    >
+      <View
+        style={[
+          styles.bubble,
+          isMine ? styles.bubbleMine : styles.bubbleOther,
+          isDeleted && styles.bubbleDeleted,
+        ]}
+      >
+        {!isDeleted && hasParent && (
+          <View style={styles.replyQuote}>
+            <Text style={styles.replyQuoteLabel}>
+              {parentIsMine ? "You" : "Reply"}
+            </Text>
+            <Text style={styles.replyQuoteText} numberOfLines={1}>
+              {parentBody || "Encrypted message"}
+            </Text>
+          </View>
+        )}
+
+        <Text
+          style={[
+            styles.bubbleText,
+            isMine && styles.bubbleTextMine,
+            item.body === null && item.is_e2ee && styles.encryptedPlaceholder,
+            isDeleted && styles.deletedMessageText,
+          ]}
+        >
+          {displayText}
+        </Text>
+
+        <View style={styles.bubbleMetaRow}>
+          {!isDeleted && item.is_e2ee && (
+            <Ionicons
+              name="lock-closed"
+              size={10}
+              color={isMine ? "#BAE6FD" : "#64748B"}
+            />
+          )}
+          <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
+            {formatMsgTime(item.created_at)}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
+  );
+
+  if (!swipeEnabled || isDeleted) {
+    return bubbleContent;
+  }
+
+  return (
+    <ReanimatedSwipeable
+      ref={swipeableRef}
+      friction={2}
+      leftThreshold={44}
+      overshootLeft={false}
+      renderLeftActions={renderLeftActions}
+      onSwipeableWillOpen={handleSwipeWillOpen}
+    >
+      {bubbleContent}
+    </ReanimatedSwipeable>
+  );
+});
 
 export default function ChatThreadScreen() {
   const router = useRouter();
@@ -73,10 +219,14 @@ export default function ChatThreadScreen() {
 
   const [typingName, setTypingName] = useState<string | null>(null);
   const typingClearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const composerInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(
+    null
+  );
 
-  // Reply & Report states
+  // Reply, Delete & Report states
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<ChatMessage | null>(null);
+  const [deletingAction, setDeletingAction] = useState(false);
   const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
   const [reportReason, setReportReason] = useState("");
   const [reportSubmitting, setReportSubmitting] = useState(false);
@@ -122,20 +272,36 @@ export default function ChatThreadScreen() {
       targetPeerId: string
     ): Promise<ChatMessage[]> => {
       if (!e2eeFlag || !user || !targetPeerId) return rawList;
-      const myPriv = await getLocalPrivateKey(user.id);
-      if (!myPriv) return rawList;
-      const peerPub = await getOrFetchPeerPublicKey(targetPeerId);
-      if (!peerPub) return rawList;
 
-      return rawList.map((msg) => {
-        if (!msg.is_e2ee || msg.body !== null) return msg;
-        const res = decryptDirectMessagePayload({
+      // Fast-path: hydrate from memory cache without touching SecureStore or NaCl
+      let needsCrypto = false;
+      const preHydrated = rawList.map((msg) => {
+        if (!msg.is_e2ee) return msg;
+        if (msg.body !== null) {
+          setCachedDecryptedText(msg.id, msg.body);
+          return msg;
+        }
+        const cachedText = getCachedDecryptedText(msg.id);
+        if (cachedText !== null) {
+          return { ...msg, body: cachedText };
+        }
+        needsCrypto = true;
+        return msg;
+      });
+      if (!needsCrypto) return preHydrated;
+
+      const myPriv = await getLocalPrivateKey(user.id);
+      if (!myPriv) return preHydrated;
+      const peerPub = await getOrFetchPeerPublicKey(targetPeerId);
+      if (!peerPub) return preHydrated;
+
+      return preHydrated.map((msg) =>
+        decryptMessageWithCache({
           message: msg,
           peerPublicKeyB64: peerPub,
           myPrivateKey: myPriv,
-        });
-        return res ? { ...msg, body: res.plaintext } : msg;
-      });
+        })
+      );
     },
     [user]
   );
@@ -214,7 +380,7 @@ export default function ChatThreadScreen() {
     if (!conversationId) return;
     chatSocket.joinConversation(conversationId);
 
-    const unsub = chatSocket.subscribe((event) => {
+    const unsub = chatSocket.subscribeConversation(conversationId, (event) => {
       if (event.conversation_id !== conversationId) return;
 
       if (event.type === "typing") {
@@ -227,6 +393,28 @@ export default function ChatThreadScreen() {
             setTypingName(null);
           }, 3500);
         }
+        return;
+      }
+
+      if (event.type === "message_deleted") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === event.message_id
+              ? {
+                  ...m,
+                  body: null,
+                  body_ciphertext: "",
+                  wrapped_msg_key: null,
+                  key_nonce: null,
+                  body_nonce: null,
+                  franking_tag: null,
+                  attachments: [],
+                  deleted_at: event.deleted_at,
+                  deleted_by: event.deleted_by,
+                }
+              : m
+          )
+        );
         return;
       }
 
@@ -267,7 +455,7 @@ export default function ChatThreadScreen() {
     return () => clearTimeout(t);
   }, [statusBanner]);
 
-  const handleLoadOlder = async () => {
+  const handleLoadOlder = useCallback(async () => {
     if (!nextCursor || loadingOlder || !conversationId) return;
     setLoadingOlder(true);
     try {
@@ -285,7 +473,15 @@ export default function ChatThreadScreen() {
     } finally {
       setLoadingOlder(false);
     }
-  };
+  }, [
+    nextCursor,
+    loadingOlder,
+    conversationId,
+    decryptMessageBatch,
+    isE2ee,
+    peerId,
+    mergeMessagesDesc,
+  ]);
 
   const handleDraftChange = (text: string) => {
     setDraft(text);
@@ -332,6 +528,7 @@ export default function ChatThreadScreen() {
           ...encrypted,
           reply_to_id: replyTo?.id ?? null,
         });
+        setCachedDecryptedText(serverMsg.id, trimmed);
         sent = { ...serverMsg, body: trimmed };
       } else {
         sent = await sendChatMessage(conversationId, {
@@ -419,82 +616,110 @@ export default function ChatThreadScreen() {
     return map;
   }, [messages]);
 
-  const formatMsgTime = (iso: string) => {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const handleLongPressMessage = useCallback((msg: ChatMessage) => {
+    setActionMsg(msg);
+  }, []);
+
+  const handleSwipeToReply = useCallback((msg: ChatMessage) => {
+    setReplyTo(msg);
+    setTimeout(() => {
+      composerInputRef.current?.focus();
+    }, 50);
+  }, []);
+
+  const canDeleteForEveryone = useCallback(
+    (msg: ChatMessage | null): boolean => {
+      if (!msg || !user || msg.deleted_at) return false;
+      if (myRole === "admin" || user.role === "super_admin") return true;
+      if (msg.sender_id !== user.id) return false;
+      const createdMs = new Date(msg.created_at).getTime();
+      if (Number.isNaN(createdMs)) return false;
+      return Date.now() - createdMs <= 24 * 60 * 60 * 1000;
+    },
+    [user, myRole]
+  );
+
+  const handleDeleteMessage = async (scope: "me" | "everyone") => {
+    if (!actionMsg || !user || deletingAction) return;
+    const target = actionMsg;
+    setDeletingAction(true);
+    setErrorBanner(null);
+
+    try {
+      const res = await deleteChatMessage(target.id, scope);
+      clearCachedDecryptedTextForMessage(target.id);
+
+      if (scope === "me") {
+        await deleteCachedMessage(target.id);
+        setMessages((prev) => prev.filter((m) => m.id !== target.id));
+        if (replyTo?.id === target.id) setReplyTo(null);
+      } else {
+        const deletedAt = res.deleted_at || new Date().toISOString();
+        await markCachedMessageDeleted(target.id, deletedAt, user.id);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === target.id
+              ? {
+                  ...m,
+                  body: null,
+                  body_ciphertext: "",
+                  wrapped_msg_key: null,
+                  key_nonce: null,
+                  body_nonce: null,
+                  franking_tag: null,
+                  attachments: [],
+                  deleted_at: deletedAt,
+                  deleted_by: user.id,
+                }
+              : m
+          )
+        );
+      }
+      setActionMsg(null);
+    } catch (err) {
+      setActionMsg(null);
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to delete message."
+      );
+    } finally {
+      setDeletingAction(false);
+    }
   };
 
-  const renderMessageItem = ({ item }: { item: ChatMessage }) => {
-    const isMine = item.sender_id === user?.id;
-    const parentMsg = item.reply_to_id
-      ? messagesById.get(item.reply_to_id)
-      : undefined;
+  const msgKeyExtractor = useCallback((item: ChatMessage) => item.id, []);
 
-    const displayText =
-      item.body !== null
-        ? item.body
-        : item.is_e2ee
-          ? "Encrypted message (unlock DMs to read)"
-          : "";
+  const renderMessageItem = useCallback(
+    ({ item }: { item: ChatMessage }) => {
+      const isMine = item.sender_id === user?.id;
+      const parentMsg = item.reply_to_id
+        ? messagesById.get(item.reply_to_id)
+        : undefined;
 
-    return (
-      <Pressable
-        onLongPress={() => setActionMsg(item)}
-        delayLongPress={250}
-        style={[
-          styles.bubbleRow,
-          isMine ? styles.bubbleRowMine : styles.bubbleRowOther,
-        ]}
-      >
-        <View
-          style={[
-            styles.bubble,
-            isMine ? styles.bubbleMine : styles.bubbleOther,
-          ]}
-        >
-          {parentMsg && (
-            <View style={styles.replyQuote}>
-              <Text style={styles.replyQuoteLabel}>
-                {parentMsg.sender_id === user?.id ? "You" : "Reply"}
-              </Text>
-              <Text style={styles.replyQuoteText} numberOfLines={1}>
-                {parentMsg.body || "Encrypted message"}
-              </Text>
-            </View>
-          )}
-
-          <Text
-            style={[
-              styles.bubbleText,
-              isMine && styles.bubbleTextMine,
-              item.body === null && item.is_e2ee && styles.encryptedPlaceholder,
-            ]}
-          >
-            {displayText}
-          </Text>
-
-          <View style={styles.bubbleMetaRow}>
-            {item.is_e2ee && (
-              <Ionicons
-                name="lock-closed"
-                size={10}
-                color={isMine ? "#BAE6FD" : "#64748B"}
-              />
-            )}
-            <Text
-              style={[
-                styles.bubbleTime,
-                isMine && styles.bubbleTimeMine,
-              ]}
-            >
-              {formatMsgTime(item.created_at)}
-            </Text>
-          </View>
-        </View>
-      </Pressable>
-    );
-  };
+      return (
+        <MessageBubble
+          item={item}
+          isMine={isMine}
+          hasParent={Boolean(parentMsg)}
+          parentIsMine={parentMsg?.sender_id === user?.id}
+          parentBody={
+            parentMsg?.deleted_at
+              ? "This message was deleted"
+              : (parentMsg?.body ?? null)
+          }
+          swipeEnabled={!isBroadcastReadOnly}
+          onLongPress={handleLongPressMessage}
+          onSwipeReply={handleSwipeToReply}
+        />
+      );
+    },
+    [
+      user?.id,
+      messagesById,
+      isBroadcastReadOnly,
+      handleLongPressMessage,
+      handleSwipeToReply,
+    ]
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -558,9 +783,13 @@ export default function ChatThreadScreen() {
         ) : (
           <FlatList
             data={messages}
-            keyExtractor={(item) => item.id}
+            keyExtractor={msgKeyExtractor}
             renderItem={renderMessageItem}
             inverted
+            removeClippedSubviews={Platform.OS !== "web"}
+            maxToRenderPerBatch={15}
+            windowSize={7}
+            initialNumToRender={20}
             contentContainerStyle={styles.listContent}
             onEndReached={handleLoadOlder}
             onEndReachedThreshold={0.25}
@@ -622,6 +851,7 @@ export default function ChatThreadScreen() {
         ) : (
           <View style={styles.composerRow}>
             <TextInput
+              ref={composerInputRef}
               style={styles.composerInput}
               placeholder={
                 isE2ee ? "Encrypted message..." : "Write a message..."
@@ -666,13 +896,44 @@ export default function ChatThreadScreen() {
             <Pressable
               style={styles.sheetAction}
               onPress={() => {
-                setReplyTo(actionMsg);
+                if (actionMsg) {
+                  handleSwipeToReply(actionMsg);
+                }
                 setActionMsg(null);
               }}
             >
               <Ionicons name="return-up-back" size={19} color="#38BDF8" />
               <Text style={styles.sheetActionText}>Reply</Text>
             </Pressable>
+
+            <View style={styles.sheetDivider} />
+
+            <Pressable
+              style={styles.sheetAction}
+              disabled={deletingAction}
+              onPress={() => void handleDeleteMessage("me")}
+            >
+              <Ionicons name="trash-outline" size={19} color="#F59E0B" />
+              <Text style={[styles.sheetActionText, { color: "#F59E0B" }]}>
+                Delete for me
+              </Text>
+            </Pressable>
+
+            {canDeleteForEveryone(actionMsg) && (
+              <>
+                <View style={styles.sheetDivider} />
+                <Pressable
+                  style={styles.sheetAction}
+                  disabled={deletingAction}
+                  onPress={() => void handleDeleteMessage("everyone")}
+                >
+                  <Ionicons name="trash-bin-outline" size={19} color="#EF4444" />
+                  <Text style={[styles.sheetActionText, { color: "#EF4444" }]}>
+                    Delete for everyone
+                  </Text>
+                </Pressable>
+              </>
+            )}
 
             <View style={styles.sheetDivider} />
 
@@ -1108,5 +1369,28 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: "#FFFFFF",
+  },
+  swipeReplyAction: {
+    justifyContent: "center",
+    alignItems: "center",
+    paddingLeft: 12,
+    paddingRight: 8,
+  },
+  swipeReplyBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "rgba(56, 189, 248, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.3)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bubbleDeleted: {
+    opacity: 0.72,
+  },
+  deletedMessageText: {
+    fontStyle: "italic",
+    color: "#94A3B8",
   },
 });

@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from "react";
 import { Platform } from "react-native";
@@ -16,7 +17,12 @@ import {
   saveStoredToken,
 } from "../services/api";
 import { OnboardingPayload, User } from "../types/auth";
+import { clearDecryptedTextCache } from "../services/chatCrypto";
 import { clearChatCache, initChatDb } from "../services/chatDb";
+import {
+  registerForChatPushNotifications,
+  unregisterChatPushNotifications,
+} from "../services/chatPush";
 import { chatSocket } from "../services/chatSocket";
 
 interface AuthContextType {
@@ -109,50 +115,62 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   useEffect(() => {
     if (user && token && user.is_profile_complete) {
-      void initChatDb();
-      chatSocket.connect(token, user.id);
-    } else if (!user) {
+      const rafId = requestAnimationFrame(() => {
+        void initChatDb();
+        chatSocket.connect(token, user.id);
+        void registerForChatPushNotifications();
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+    if (!user) {
       chatSocket.disconnect();
     }
+    return undefined;
   }, [user, token]);
 
-  const signInWithGoogle = async (explicitIdToken?: string): Promise<User> => {
-    let idToken = explicitIdToken;
+  const signInWithGoogle = useCallback(
+    async (explicitIdToken?: string): Promise<User> => {
+      let idToken = explicitIdToken;
 
-    if (!idToken && Platform.OS !== "web") {
-      await GoogleSignin.hasPlayServices();
-      const signInResult = await GoogleSignin.signIn();
-      // In @react-native-google-signin/google-signin v13+, idToken is in data.idToken
-      idToken =
-        signInResult.data?.idToken ||
-        (signInResult as unknown as { idToken?: string }).idToken;
-    }
+      if (!idToken && Platform.OS !== "web") {
+        await GoogleSignin.hasPlayServices();
+        const signInResult = await GoogleSignin.signIn();
+        // In @react-native-google-signin/google-signin v13+, idToken is in data.idToken
+        idToken =
+          signInResult.data?.idToken ||
+          (signInResult as unknown as { idToken?: string }).idToken;
+      }
 
-    if (!idToken) {
-      throw new Error("Unable to obtain Google ID Token.");
-    }
+      if (!idToken) {
+        throw new Error("Unable to obtain Google ID Token.");
+      }
 
-    const tokenResponse = await loginWithGoogle(idToken);
-    await saveStoredToken(tokenResponse.access_token);
-    setToken(tokenResponse.access_token);
-    setUser(tokenResponse.user);
-    return tokenResponse.user;
-  };
+      const tokenResponse = await loginWithGoogle(idToken);
+      await saveStoredToken(tokenResponse.access_token);
+      setToken(tokenResponse.access_token);
+      setUser(tokenResponse.user);
+      return tokenResponse.user;
+    },
+    []
+  );
 
-  const updateProfile = async (
-    payload: OnboardingPayload
-  ): Promise<User> => {
-    const updatedUser = await completeOnboarding(payload);
-    setUser(updatedUser);
-    return updatedUser;
-  };
+  const updateProfile = useCallback(
+    async (payload: OnboardingPayload): Promise<User> => {
+      const updatedUser = await completeOnboarding(payload);
+      setUser(updatedUser);
+      return updatedUser;
+    },
+    []
+  );
 
   const setDmEnabledLocal = useCallback((enabled: boolean) => {
     setUser((prev) => (prev ? { ...prev, dm_enabled: enabled } : prev));
   }, []);
 
-  const signOut = async (): Promise<void> => {
+  const signOut = useCallback(async (): Promise<void> => {
     chatSocket.disconnect();
+    await unregisterChatPushNotifications();
+    clearDecryptedTextCache();
     await clearChatCache();
     await removeStoredToken();
     setUser(null);
@@ -165,21 +183,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         // Ignore signout error if session already revoked
       }
     }
-  };
+  }, []);
+
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      user,
+      token,
+      isLoading,
+      signInWithGoogle,
+      updateProfile,
+      setDmEnabledLocal,
+      signOut,
+      refreshUser,
+    }),
+    [
+      user,
+      token,
+      isLoading,
+      signInWithGoogle,
+      updateProfile,
+      setDmEnabledLocal,
+      signOut,
+      refreshUser,
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        token,
-        isLoading,
-        signInWithGoogle,
-        updateProfile,
-        setDmEnabledLocal,
-        signOut,
-        refreshUser,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

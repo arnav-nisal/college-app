@@ -1,0 +1,9 @@
+npx expo run:android --device (frontend)
+
+
+//backend
+adb devices
+adb reverse tcp:8081 tcp:8081
+adb reverse tcp:8000 tcp:8000
+
+uv run fastapi dev main.py

@@ -56,6 +56,8 @@ export interface ChatMessage {
   franking_tag: string | null;
   attachments: Record<string, unknown>[];
   reply_to_id: string | null;
+  deleted_at?: string | null;
+  deleted_by?: string | null;
   created_at: string;
 }
 
@@ -133,4 +135,11 @@ export type ChatRealtimeEvent =
       conversation_id: string;
       user_id: string;
       full_name: string;
+    }
+  | {
+      type: "message_deleted";
+      conversation_id: string;
+      message_id: string;
+      deleted_at: string;
+      deleted_by: string;
     };

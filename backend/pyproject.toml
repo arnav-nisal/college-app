@@ -7,6 +7,7 @@ dependencies = [
     "fastapi[standard]>=0.165.0",
     "google-auth>=2.62.2",
     "greenlet>=3.5.6",
+    "httpx>=0.28.1",
     "pydantic-settings>=2.16.3",
     "pyjwt>=2.15.1",
     "redis>=8.2.0",

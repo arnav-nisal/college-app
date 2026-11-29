@@ -1,9 +1,11 @@
 import "react-native-get-random-values";
 import React, { useEffect } from "react";
 import { ActivityIndicator, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { AuthProvider, useAuth } from "../context/AuthContext";
+import { subscribeToNotificationTaps } from "../services/chatPush";
 
 function RouteGate() {
   const { user, isLoading } = useAuth();
@@ -34,6 +36,13 @@ function RouteGate() {
       }
     }
   }, [user, isLoading, segments, router]);
+
+  useEffect(() => {
+    if (!user || !user.is_profile_complete) return undefined;
+    return subscribeToNotificationTaps((conversationId) => {
+      router.push(`/chat/${encodeURIComponent(conversationId)}`);
+    });
+  }, [user, router]);
 
   if (isLoading) {
     return (
@@ -72,8 +81,10 @@ function RouteGate() {
 
 export default function RootLayout() {
   return (
-    <AuthProvider>
-      <RouteGate />
-    </AuthProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <AuthProvider>
+        <RouteGate />
+      </AuthProvider>
+    </GestureHandlerRootView>
   );
 }

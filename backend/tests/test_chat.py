@@ -17,12 +17,13 @@ from starlette.websockets import WebSocketDisconnect
 from app.auth import create_access_token
 from app.config import decode_chat_encryption_key, settings
 from app.database import Base, get_db
-from app.models import Message, User
+from app.models import Message, MessageReport, User
 from chat_crypto import (
     compute_franking_tag,
     decrypt_server_message,
     encrypt_server_message,
 )
+import chat_routes
 from chat_realtime import chat_realtime_manager
 from main import app
 
@@ -756,4 +757,314 @@ async def test_key_backup_rate_limiting_429(client, test_db):
     # Different user still has their own bucket
     other_ok = await client.get("/chat/keys/backup", headers=h2)
     assert other_ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_delete_message_scope_me_hides_only_for_caller(client, test_db):
+    """DELETE /chat/messages/{id}?scope=me hides message only for the caller."""
+    alice, h_alice = await _create_user(
+        test_db, email="2024300@despu.edu.in", full_name="Alice Del"
+    )
+    bob, h_bob = await _create_user(
+        test_db, email="2024301@despu.edu.in", full_name="Bob Del"
+    )
+
+    grp = await client.post(
+        "/chat/conversations/group",
+        json={"type": "group", "title": "Delete Me Room", "member_ids": [str(bob.id)]},
+        headers=h_alice,
+    )
+    conv_id = grp.json()["id"]
+
+    msg_res = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json={"plaintext": "Hide this for Bob only"},
+        headers=h_alice,
+    )
+    msg_id = msg_res.json()["id"]
+
+    del_res = await client.delete(
+        f"/chat/messages/{msg_id}", params={"scope": "me"}, headers=h_bob
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["scope"] == "me"
+
+    bob_msgs = await client.get(
+        f"/chat/conversations/{conv_id}/messages", headers=h_bob
+    )
+    assert bob_msgs.json()["messages"] == []
+
+    alice_msgs = await client.get(
+        f"/chat/conversations/{conv_id}/messages", headers=h_alice
+    )
+    assert len(alice_msgs.json()["messages"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_message_scope_everyone_rbac_and_preserves_reports(
+    client, test_db
+):
+    """DELETE ?scope=everyone enforces sender<=24h or admin, clears ciphertext, and preserves reports."""
+    admin_user, h_admin = await _create_user(
+        test_db, email="admin.del@despu.edu.in", full_name="Group Admin", role="staff"
+    )
+    s1, h1 = await _create_user(
+        test_db, email="2024310@despu.edu.in", full_name="Sender Student"
+    )
+    s2, h2 = await _create_user(
+        test_db, email="2024311@despu.edu.in", full_name="Peer Student"
+    )
+
+    grp = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "group",
+            "title": "Tombstone Room",
+            "member_ids": [str(s1.id), str(s2.id)],
+        },
+        headers=h_admin,
+    )
+    conv_id = grp.json()["id"]
+
+    m1 = (
+        await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json={"plaintext": "Message to report then delete"},
+            headers=h1,
+        )
+    ).json()["id"]
+    m2 = (
+        await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json={"plaintext": "Old message > 24h"},
+            headers=h1,
+        )
+    ).json()["id"]
+
+    # Peer reports m1 before deletion
+    rep = await client.post(
+        "/chat/reports",
+        json={"message_id": m1, "reason": "Abuse"},
+        headers=h2,
+    )
+    assert rep.status_code == 201
+    report_id = UUID(rep.json()["id"])
+
+    # Peer (non-sender, non-admin) cannot delete m1 for everyone
+    peer_del = await client.delete(
+        f"/chat/messages/{m1}", params={"scope": "everyone"}, headers=h2
+    )
+    assert peer_del.status_code == 403
+
+    # Age m2 > 24h -> sender can no longer delete m2 for everyone, but group admin can
+    db_m2 = (
+        await test_db.execute(select(Message).where(Message.id == UUID(m2)))
+    ).scalar_one()
+    db_m2.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    await test_db.commit()
+
+    old_sender_del = await client.delete(
+        f"/chat/messages/{m2}", params={"scope": "everyone"}, headers=h1
+    )
+    assert old_sender_del.status_code == 403
+
+    admin_del = await client.delete(
+        f"/chat/messages/{m2}", params={"scope": "everyone"}, headers=h_admin
+    )
+    assert admin_del.status_code == 200
+
+    # Sender deletes m1 within 24h -> tombstone stored, ciphertext cleared, report intact
+    sender_del = await client.delete(
+        f"/chat/messages/{m1}", params={"scope": "everyone"}, headers=h1
+    )
+    assert sender_del.status_code == 200
+    assert sender_del.json()["deleted_at"] is not None
+
+    msgs_after = (
+        await client.get(f"/chat/conversations/{conv_id}/messages", headers=h2)
+    ).json()["messages"]
+    by_id = {m["id"]: m for m in msgs_after}
+    assert by_id[m1]["deleted_at"] is not None
+    assert by_id[m1]["body"] is None
+    assert by_id[m1]["body_ciphertext"] == ""
+
+    preserved_report = (
+        await test_db.execute(
+            select(MessageReport).where(MessageReport.id == report_id)
+        )
+    ).scalar_one_or_none()
+    assert preserved_report is not None
+    assert preserved_report.revealed_plaintext == "Message to report then delete"
+
+
+def test_websocket_receives_message_deleted_event(tmp_path):
+    """WebSocket connected clients receive message_deleted events on scope=everyone."""
+    db_file = tmp_path / "ws_del.db"
+    ws_engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file}",
+        connect_args={"check_same_thread": False},
+        echo=False,
+    )
+    ws_session_factory = async_sessionmaker(
+        bind=ws_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    schema_ready = False
+
+    async def override_get_db():
+        nonlocal schema_ready
+        if not schema_ready:
+            async with ws_engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            schema_ready = True
+        async with ws_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as tc:
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    "app.routers.auth.verify_google_id_token",
+                    lambda token: {
+                        "sub": f"sub-{token}",
+                        "email": f"{token}@despu.edu.in",
+                        "email_verified": True,
+                        "hd": "despu.edu.in",
+                        "name": f"User {token}",
+                    },
+                )
+                r1 = tc.post("/auth/google", json={"id_token": "delws1"})
+                r2 = tc.post("/auth/google", json={"id_token": "delws2"})
+                t1 = r1.json()["access_token"]
+                t2 = r2.json()["access_token"]
+                u2_id = r2.json()["user"]["id"]
+
+            conv_id = tc.post(
+                "/chat/conversations/group",
+                json={"type": "group", "title": "WS Delete", "member_ids": [u2_id]},
+                headers={"Authorization": f"Bearer {t1}"},
+            ).json()["id"]
+
+            with (
+                tc.websocket_connect(f"/ws/chat?token={t1}") as ws1,
+                tc.websocket_connect(f"/ws/chat?token={t2}") as ws2,
+            ):
+                msg_id = tc.post(
+                    f"/chat/conversations/{conv_id}/messages",
+                    json={"plaintext": "Delete live"},
+                    headers={"Authorization": f"Bearer {t1}"},
+                ).json()["id"]
+                assert ws1.receive_json()["type"] == "new_message"
+                assert ws2.receive_json()["type"] == "new_message"
+
+                del_res = tc.delete(
+                    f"/chat/messages/{msg_id}",
+                    params={"scope": "everyone"},
+                    headers={"Authorization": f"Bearer {t1}"},
+                )
+                assert del_res.status_code == 200
+
+                del_evt = ws2.receive_json()
+                assert del_evt["type"] == "message_deleted"
+                assert del_evt["conversation_id"] == conv_id
+                assert del_evt["message_id"] == msg_id
+    finally:
+        app.dependency_overrides.clear()
+        ws_engine.sync_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_push_tokens_and_privacy_preserving_dispatch(
+    client, test_db, monkeypatch
+):
+    """Push token CRUD and mocked Expo Push dispatch never leaks E2EE content."""
+    alice, h_alice = await _create_user(
+        test_db, email="2024400@despu.edu.in", full_name="Alice Push"
+    )
+    bob, h_bob = await _create_user(
+        test_db, email="2024401@despu.edu.in", full_name="Bob Push"
+    )
+
+    dispatched: list[list[dict]] = []
+
+    async def fake_send_push(messages: list[dict]) -> None:
+        dispatched.append(messages)
+
+    monkeypatch.setattr(
+        chat_routes, "send_expo_push_notifications", fake_send_push
+    )
+
+    # Register Bob's push token
+    reg = await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[bob-token-123]", "platform": "android"},
+        headers=h_bob,
+    )
+    assert reg.status_code == 200
+
+    # E2EE DM -> push body must be generic "New encrypted message"
+    dm = (
+        await client.post(
+            "/chat/conversations/dm",
+            json={"recipient_id": str(bob.id)},
+            headers=h_alice,
+        )
+    ).json()
+    secret_plaintext = "Top secret DM payload!"
+    dm_send = await client.post(
+        f"/chat/conversations/{dm['id']}/messages",
+        json={
+            "body_ciphertext": "ZW5jcnlwdGVkLXNlY3JldC1ibG9i",
+            "wrapped_msg_key": "d3JhcA==",
+            "key_nonce": "a24=",
+            "body_nonce": "Ym4=",
+            "franking_tag": "tag123",
+        },
+        headers=h_alice,
+    )
+    assert dm_send.status_code == 201
+    assert len(dispatched) == 1
+    dm_push = dispatched[0][0]
+    assert dm_push["to"] == "ExponentPushToken[bob-token-123]"
+    assert dm_push["title"] == "Alice Push"
+    assert dm_push["body"] == "New encrypted message"
+    assert secret_plaintext not in str(dm_push)
+    assert "ZW5jcnlwdGVkLXNlY3JldC1ibG9i" not in str(dm_push)
+
+    # Group message -> push includes title + sender: preview
+    grp = (
+        await client.post(
+            "/chat/conversations/group",
+            json={"type": "group", "title": "SOET Group", "member_ids": [str(bob.id)]},
+            headers=h_alice,
+        )
+    ).json()
+    grp_send = await client.post(
+        f"/chat/conversations/{grp['id']}/messages",
+        json={"plaintext": "Lab moved to 305"},
+        headers=h_alice,
+    )
+    assert grp_send.status_code == 201
+    assert len(dispatched) == 2
+    grp_push = dispatched[1][0]
+    assert grp_push["title"] == "SOET Group"
+    assert grp_push["body"] == "Alice Push: Lab moved to 305"
+
+    # Unregister Bob's token -> no push sent on next message
+    unreg = await client.delete(
+        "/chat/push-token",
+        params={"expo_push_token": "ExponentPushToken[bob-token-123]"},
+        headers=h_bob,
+    )
+    assert unreg.status_code == 204
+
+    await client.post(
+        f"/chat/conversations/{grp['id']}/messages",
+        json={"plaintext": "After logout"},
+        headers=h_alice,
+    )
+    assert len(dispatched) == 2
+    assert alice.id != bob.id
 
