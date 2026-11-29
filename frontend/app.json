@@ -36,7 +36,8 @@
       ],
       "expo-secure-store",
       "@react-native-google-signin/google-signin",
-      "expo-image"
+      "expo-image",
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true,

@@ -39,10 +39,12 @@ def _configure_chat_test_env(monkeypatch):
     chat_realtime_manager._conversation_sockets.clear()
     chat_realtime_manager._last_presence_refresh.clear()
     chat_realtime_manager._last_typing_publish.clear()
+    chat_realtime_manager._local_rate_limits.clear()
     yield
     chat_realtime_manager._user_sockets.clear()
     chat_realtime_manager._socket_conversations.clear()
     chat_realtime_manager._conversation_sockets.clear()
+    chat_realtime_manager._local_rate_limits.clear()
 
 
 async def _create_user(
@@ -661,4 +663,97 @@ async def test_presence_and_typing_throttling():
     assert await chat_realtime_manager.publish_typing(uid, "Test User", cid) is True
     assert await chat_realtime_manager.publish_typing(uid, "Test User", cid) is False
     assert len(fake_redis.publish_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_root_and_health_realtime_mode(client):
+    """GET/HEAD / returns 200 OK and GET /health reports realtime_mode."""
+    root_get = await client.get("/")
+    assert root_get.status_code == 200
+    assert root_get.json() == {"service": "despu-connect", "status": "ok"}
+
+    root_head = await client.head("/")
+    assert root_head.status_code == 200
+
+    health_mem = await client.get("/health")
+    assert health_mem.status_code == 200
+    assert health_mem.json() == {"status": "ok", "realtime_mode": "memory"}
+
+    chat_realtime_manager._redis = object()
+    try:
+        health_redis = await client.get("/health")
+        assert health_redis.status_code == 200
+        assert health_redis.json() == {"status": "ok", "realtime_mode": "redis"}
+    finally:
+        chat_realtime_manager._redis = None
+
+
+@pytest.mark.asyncio
+async def test_user_search_endpoint(client, test_db):
+    """GET /chat/users/search searches name/email/PRN, excludes caller, and reports has_public_key."""
+    _, h_caller = await _create_user(
+        test_db, email="2024100@despu.edu.in", full_name="Caller Student"
+    )
+    peer_with_key, h_peer = await _create_user(
+        test_db,
+        email="2024101@despu.edu.in",
+        full_name="Aanya Kulkarni",
+        role="student",
+        dm_enabled=True,
+    )
+    faculty_no_key, _ = await _create_user(
+        test_db,
+        email="dr.kulkarni@despu.edu.in",
+        full_name="Dr. Kulkarni",
+        role="staff",
+        dm_enabled=False,
+    )
+
+    up_res = await client.put(
+        "/chat/keys", json={"public_key": "peer-pub-key"}, headers=h_peer
+    )
+    assert up_res.status_code == 200
+
+    # Search by surname matches both Aanya and Dr. Kulkarni, excludes caller
+    res_name = await client.get(
+        "/chat/users/search", params={"q": "kulkarni"}, headers=h_caller
+    )
+    assert res_name.status_code == 200
+    users = res_name.json()["users"]
+    assert len(users) == 2
+    by_id = {u["id"]: u for u in users}
+    assert by_id[str(peer_with_key.id)]["has_public_key"] is True
+    assert by_id[str(peer_with_key.id)]["dm_enabled"] is True
+    assert by_id[str(faculty_no_key.id)]["has_public_key"] is False
+    assert by_id[str(faculty_no_key.id)]["dm_enabled"] is False
+    assert by_id[str(faculty_no_key.id)]["role"] == "staff"
+
+    # Search by PRN matches exact student
+    res_prn = await client.get(
+        "/chat/users/search", params={"q": "2024101"}, headers=h_caller
+    )
+    assert res_prn.status_code == 200
+    assert [u["id"] for u in res_prn.json()["users"]] == [str(peer_with_key.id)]
+
+
+@pytest.mark.asyncio
+async def test_key_backup_rate_limiting_429(client, test_db):
+    """GET /chat/keys/backup enforces 10 requests per 15 minutes per user_id."""
+    _, h1 = await _create_user(
+        test_db, email="2024200@despu.edu.in", full_name="Rate Limit User 1"
+    )
+    _, h2 = await _create_user(
+        test_db, email="2024201@despu.edu.in", full_name="Rate Limit User 2"
+    )
+
+    for _ in range(10):
+        ok = await client.get("/chat/keys/backup", headers=h1)
+        assert ok.status_code == 200
+
+    blocked = await client.get("/chat/keys/backup", headers=h1)
+    assert blocked.status_code == 429
+
+    # Different user still has their own bucket
+    other_ok = await client.get("/chat/keys/backup", headers=h2)
+    assert other_ok.status_code == 200
 

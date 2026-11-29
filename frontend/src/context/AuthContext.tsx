@@ -16,6 +16,8 @@ import {
   saveStoredToken,
 } from "../services/api";
 import { OnboardingPayload, User } from "../types/auth";
+import { clearChatCache, initChatDb } from "../services/chatDb";
+import { chatSocket } from "../services/chatSocket";
 
 interface AuthContextType {
   user: User | null;
@@ -23,6 +25,7 @@ interface AuthContextType {
   isLoading: boolean;
   signInWithGoogle: (idToken?: string) => Promise<User>;
   updateProfile: (payload: OnboardingPayload) => Promise<User>;
+  setDmEnabledLocal: (enabled: boolean) => void;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
 }
@@ -104,6 +107,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (user && token && user.is_profile_complete) {
+      void initChatDb();
+      chatSocket.connect(token, user.id);
+    } else if (!user) {
+      chatSocket.disconnect();
+    }
+  }, [user, token]);
+
   const signInWithGoogle = async (explicitIdToken?: string): Promise<User> => {
     let idToken = explicitIdToken;
 
@@ -135,7 +147,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     return updatedUser;
   };
 
+  const setDmEnabledLocal = useCallback((enabled: boolean) => {
+    setUser((prev) => (prev ? { ...prev, dm_enabled: enabled } : prev));
+  }, []);
+
   const signOut = async (): Promise<void> => {
+    chatSocket.disconnect();
+    await clearChatCache();
     await removeStoredToken();
     setUser(null);
     setToken(null);
@@ -157,6 +175,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         isLoading,
         signInWithGoogle,
         updateProfile,
+        setDmEnabledLocal,
         signOut,
         refreshUser,
       }}
