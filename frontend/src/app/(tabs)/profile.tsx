@@ -1,20 +1,123 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
+import { ApiError } from "../../services/api";
+import {
+  SOET_DEPARTMENT,
+  SOET_DIVISIONS,
+  SOET_SEMESTER_MAP,
+  SOET_YEARS,
+} from "../../constants/academics";
 
 export default function ProfileScreen() {
-  const { user, signOut } = useAuth();
+  const { user, updateProfile, signOut } = useAuth();
   const [isSigningOut, setIsSigningOut] = useState(false);
+
+  // Edit modal state
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [academicYear, setAcademicYear] = useState(user?.academic_year || "");
+  const [semester, setSemester] = useState(user?.semester || "");
+  const [division, setDivision] = useState(user?.division || "");
+  const [bio, setBio] = useState(user?.bio || "");
+  const [isSaving, setIsSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [saveBanner, setSaveBanner] = useState<string | null>(null);
+
+  // Direct messaging toggle state
+  const [isTogglingDm, setIsTogglingDm] = useState(false);
+
+  const extractedPrn =
+    user?.college_id || (user?.email ? user.email.split("@")[0] : "");
+
+  useEffect(() => {
+    if (!saveBanner) return;
+    const timer = setTimeout(() => setSaveBanner(null), 3000);
+    return () => clearTimeout(timer);
+  }, [saveBanner]);
+
+  const openEditModal = () => {
+    setAcademicYear(user?.academic_year || "");
+    setSemester(user?.semester || "");
+    setDivision(user?.division || "");
+    setBio(user?.bio || "");
+    setEditError(null);
+    setIsEditOpen(true);
+  };
+
+  const handleSelectYear = (yr: string) => {
+    setAcademicYear(yr);
+    if (!SOET_SEMESTER_MAP[yr]?.includes(semester)) {
+      setSemester("");
+    }
+  };
+
+  const availableSemesters = academicYear
+    ? SOET_SEMESTER_MAP[academicYear] || []
+    : [];
+  const isEditValid = Boolean(academicYear && semester && division);
+
+  const handleSaveProfile = async () => {
+    setEditError(null);
+    if (!isEditValid) {
+      setEditError("Please complete Year, Semester, and Division.");
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await updateProfile({
+        college_id: extractedPrn || undefined,
+        department: user?.department || SOET_DEPARTMENT,
+        academic_year: academicYear,
+        semester,
+        division,
+        bio: bio.trim() || null,
+      });
+      setIsEditOpen(false);
+      setSaveBanner("Profile updated");
+    } catch (err: unknown) {
+      if (err instanceof ApiError) {
+        setEditError(err.message);
+      } else if (err instanceof Error) {
+        setEditError(err.message);
+      } else {
+        setEditError("Failed to update profile. Please try again.");
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleToggleDm = async (nextValue: boolean) => {
+    if (isTogglingDm) return;
+    setIsTogglingDm(true);
+    try {
+      await updateProfile({
+        college_id: extractedPrn || undefined,
+        department: user?.department || SOET_DEPARTMENT,
+        dm_enabled: nextValue,
+      });
+    } catch (err: unknown) {
+      console.warn("Failed to toggle DM preference:", err);
+    } finally {
+      setIsTogglingDm(false);
+    }
+  };
 
   const handleSignOut = async () => {
     setIsSigningOut(true);
@@ -56,14 +159,35 @@ export default function ProfileScreen() {
       >
         {/* Top Header */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Campus Profile</Text>
-          <View style={styles.domainBadge}>
-            <Ionicons name="shield-checkmark" size={13} color="#10B981" />
-            <Text style={styles.domainBadgeText}>despu.edu.in</Text>
+          <Text style={styles.headerTitle}>Profile</Text>
+          <View style={styles.headerRight}>
+            <View style={styles.domainBadge}>
+              <Ionicons name="shield-checkmark" size={13} color="#10B981" />
+              <Text style={styles.domainBadgeText}>despu.edu.in</Text>
+            </View>
+            <Pressable
+              style={({ pressed }) => [
+                styles.editHeaderButton,
+                pressed && styles.pressedScale,
+              ]}
+              onPress={openEditModal}
+              hitSlop={8}
+            >
+              <Ionicons name="create-outline" size={16} color="#38BDF8" />
+              <Text style={styles.editHeaderButtonText}>Edit</Text>
+            </Pressable>
           </View>
         </View>
 
-        {/* Profile Identity Card */}
+        {/* Save Confirmation Banner */}
+        {saveBanner && (
+          <View style={styles.successBanner}>
+            <Ionicons name="checkmark-circle" size={16} color="#10B981" />
+            <Text style={styles.successBannerText}>{saveBanner}</Text>
+          </View>
+        )}
+
+        {/* Digital Campus ID Card */}
         <View style={styles.identityCard}>
           <View style={styles.identityTopRow}>
             {user?.avatar_url ? (
@@ -72,7 +196,12 @@ export default function ProfileScreen() {
                 style={styles.avatarImage}
               />
             ) : (
-              <View style={[styles.avatarFallback, { backgroundColor: `${roleColor}25` }]}>
+              <View
+                style={[
+                  styles.avatarFallback,
+                  { backgroundColor: `${roleColor}20` },
+                ]}
+              >
                 <Text style={[styles.avatarInitials, { color: roleColor }]}>
                   {initials}
                 </Text>
@@ -80,113 +209,183 @@ export default function ProfileScreen() {
             )}
 
             <View style={styles.identityMeta}>
-              <Text style={styles.fullName}>{user?.full_name}</Text>
-              <Text style={styles.emailText}>{user?.email}</Text>
-              <View
+              <Text style={styles.fullName} numberOfLines={2}>
+                {user?.full_name || "Campus Member"}
+              </Text>
+              <Text style={styles.emailText} numberOfLines={1}>
+                {user?.email}
+              </Text>
+              <View style={styles.badgeRow}>
+                <View
+                  style={[
+                    styles.roleBadge,
+                    {
+                      backgroundColor: `${roleColor}18`,
+                      borderColor: `${roleColor}40`,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.roleBadgeText, { color: roleColor }]}>
+                    {(user?.role || "student").toUpperCase()}
+                  </Text>
+                </View>
+                {extractedPrn ? (
+                  <View style={styles.prnPill}>
+                    <Text style={styles.prnPillText}>PRN {extractedPrn}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          </View>
+
+          {/* Academic Details */}
+          <View style={styles.detailsSection}>
+            <View style={styles.fullRowItem}>
+              <Text style={styles.detailLabel}>Academic Program</Text>
+              <Text
                 style={[
-                  styles.roleBadge,
-                  { backgroundColor: `${roleColor}20`, borderColor: `${roleColor}40` },
+                  styles.detailValue,
+                  !user?.program && styles.detailPlaceholder,
                 ]}
               >
-                <Text style={[styles.roleBadgeText, { color: roleColor }]}>
-                  {(user?.role || "STUDENT").toUpperCase()}
+                {user?.program || "Not selected — tap Edit to set"}
+              </Text>
+            </View>
+
+            <View style={styles.fullRowItem}>
+              <Text style={styles.detailLabel}>School / Department</Text>
+              <Text style={styles.detailValue}>
+                {user?.department || SOET_DEPARTMENT}
+              </Text>
+            </View>
+
+            <View style={styles.twoColRow}>
+              <View style={styles.colItem}>
+                <Text style={styles.detailLabel}>Academic Year</Text>
+                <Text
+                  style={[
+                    styles.detailValue,
+                    !user?.academic_year && styles.detailPlaceholder,
+                  ]}
+                >
+                  {user?.academic_year || "Not set"}
+                </Text>
+              </View>
+
+              <View style={styles.colItem}>
+                <Text style={styles.detailLabel}>Semester</Text>
+                <Text
+                  style={[
+                    styles.detailValue,
+                    !user?.semester && styles.detailPlaceholder,
+                  ]}
+                >
+                  {user?.semester || "Not set"}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.twoColRow}>
+              <View style={styles.colItem}>
+                <Text style={styles.detailLabel}>Class Division</Text>
+                <Text
+                  style={[
+                    styles.detailValue,
+                    !user?.division && styles.detailPlaceholder,
+                  ]}
+                >
+                  {user?.division || "Not set"}
+                </Text>
+              </View>
+
+              <View style={styles.colItem}>
+                <Text style={styles.detailLabel}>College ID / PRN</Text>
+                <Text style={styles.detailValue}>
+                  {extractedPrn || "Not assigned"}
                 </Text>
               </View>
             </View>
           </View>
 
-          {/* Academic Info Grid */}
-          <View style={styles.idDetailsGrid}>
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>College ID / PRN</Text>
-              <Text style={styles.gridValue}>
-                {user?.college_id || "Not assigned"}
-              </Text>
+          {/* Bio Section */}
+          <Pressable
+            style={({ pressed }) => [
+              styles.bioContainer,
+              pressed && { opacity: 0.75 },
+            ]}
+            onPress={openEditModal}
+          >
+            <View style={styles.bioHeaderRow}>
+              <Text style={styles.detailLabel}>About</Text>
+              <Ionicons name="pencil-outline" size={13} color="#64748B" />
             </View>
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Department / School</Text>
-              <Text style={styles.gridValue}>
-                {user?.department || "Unassigned"}
-              </Text>
-            </View>
-
-            {user?.program ? (
-              <View style={[styles.gridItem, { width: "100%" }]}>
-                <Text style={styles.gridLabel}>Academic Program</Text>
-                <Text style={styles.gridValue}>{user.program}</Text>
-              </View>
-            ) : null}
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Academic Year</Text>
-              <Text style={styles.gridValue}>
-                {user?.academic_year || "N/A"}
-              </Text>
-            </View>
-
-            <View style={styles.gridItem}>
-              <Text style={styles.gridLabel}>Semester / Division</Text>
-              <Text style={styles.gridValue}>
-                {user?.semester ? `${user.semester} • ` : ""}{user?.division || "N/A"}
-              </Text>
-            </View>
-          </View>
-
-          {/* Bio */}
-          {user?.bio && (
-            <View style={styles.bioContainer}>
-              <Text style={styles.bioLabel}>About</Text>
+            {user?.bio ? (
               <Text style={styles.bioText}>{user.bio}</Text>
-            </View>
-          )}
+            ) : (
+              <Text style={styles.bioEmptyText}>
+                Add a short bio so peers and faculty know your interests.
+              </Text>
+            )}
+          </Pressable>
         </View>
 
-        {/* Preferences / Status Section */}
+        {/* Campus Preferences */}
         <View style={styles.sectionCard}>
           <Text style={styles.sectionHeader}>Campus Preferences</Text>
 
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
-              <Ionicons name="chatbubbles-outline" size={18} color="#38BDF8" />
-              <View>
+              <View style={styles.prefIconBox}>
+                <Ionicons name="chatbubbles-outline" size={18} color="#38BDF8" />
+              </View>
+              <View style={styles.prefTextGroup}>
                 <Text style={styles.preferenceTitle}>Direct Messaging</Text>
                 <Text style={styles.preferenceSubtitle}>
-                  Accept messages from campus peers & faculty
+                  Allow messages from campus peers & faculty
                 </Text>
               </View>
             </View>
-            <View style={styles.statusPill}>
-              <Text style={styles.statusPillText}>
-                {user?.dm_enabled ? "Enabled" : "Disabled"}
-              </Text>
-            </View>
+            <Switch
+              value={Boolean(user?.dm_enabled)}
+              onValueChange={handleToggleDm}
+              disabled={isTogglingDm}
+              trackColor={{ false: "#1E293B", true: "rgba(56, 189, 248, 0.4)" }}
+              thumbColor={user?.dm_enabled ? "#38BDF8" : "#64748B"}
+            />
           </View>
 
           <View style={styles.divider} />
 
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
-              <Ionicons name="checkmark-done-circle-outline" size={18} color="#10B981" />
-              <View>
+              <View style={[styles.prefIconBox, styles.prefIconBoxGreen]}>
+                <Ionicons
+                  name="checkmark-done-circle-outline"
+                  size={18}
+                  color="#10B981"
+                />
+              </View>
+              <View style={styles.prefTextGroup}>
                 <Text style={styles.preferenceTitle}>Onboarding Status</Text>
                 <Text style={styles.preferenceSubtitle}>
-                  Profile verified by academic cell
+                  Verified @despu.edu.in academic profile
                 </Text>
               </View>
             </View>
             <View style={styles.statusPillActive}>
-              <Text style={styles.statusPillTextActive}>Complete</Text>
+              <Text style={styles.statusPillTextActive}>
+                {user?.is_profile_complete ? "Complete" : "Pending"}
+              </Text>
             </View>
           </View>
         </View>
 
-        {/* Sign Out Section */}
+        {/* Sign Out */}
         <View style={styles.signOutSection}>
           <Pressable
             style={({ pressed }) => [
               styles.signOutButton,
-              pressed && styles.signOutButtonPressed,
+              pressed && styles.pressedScale,
               isSigningOut && styles.signOutButtonDisabled,
             ]}
             onPress={handleSignOut}
@@ -196,17 +395,202 @@ export default function ProfileScreen() {
               <ActivityIndicator size="small" color="#EF4444" />
             ) : (
               <>
-                <Ionicons name="log-out-outline" size={20} color="#EF4444" />
+                <Ionicons name="log-out-outline" size={19} color="#EF4444" />
                 <Text style={styles.signOutText}>Sign Out of DESPU Account</Text>
               </>
             )}
           </Pressable>
 
           <Text style={styles.signOutHint}>
-            Signing out clears your local session so you can log in with another @despu.edu.in account.
+            Signing out clears your local session so you can switch accounts.
           </Text>
         </View>
       </ScrollView>
+
+      {/* Edit Profile Modal */}
+      <Modal
+        visible={isEditOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setIsEditOpen(false)}
+      >
+        <SafeAreaView style={styles.modalSafeArea}>
+          <KeyboardAvoidingView
+            style={styles.modalFlex}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+          >
+            {/* Modal Top Bar */}
+            <View style={styles.modalHeader}>
+              <Pressable
+                onPress={() => setIsEditOpen(false)}
+                hitSlop={10}
+                style={styles.modalCancelBtn}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </Pressable>
+              <Text style={styles.modalTitle}>Edit Academic Profile</Text>
+              <Pressable
+                onPress={handleSaveProfile}
+                disabled={!isEditValid || isSaving}
+                hitSlop={10}
+                style={({ pressed }) => [
+                  styles.modalSaveBtn,
+                  (!isEditValid || isSaving) && styles.modalSaveBtnDisabled,
+                  pressed && styles.pressedScale,
+                ]}
+              >
+                {isSaving ? (
+                  <ActivityIndicator size="small" color="#0A0F1D" />
+                ) : (
+                  <Text style={styles.modalSaveText}>Save</Text>
+                )}
+              </Pressable>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={styles.modalScroll}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {editError && (
+                <View style={styles.errorBanner}>
+                  <Ionicons name="alert-circle" size={18} color="#EF4444" />
+                  <Text style={styles.errorText}>{editError}</Text>
+                </View>
+              )}
+
+              {/* Locked Academic Program */}
+              {user?.program ? (
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.fieldLabel}>SOET Academic Program</Text>
+                  <View style={styles.lockedProgramBox}>
+                    <Text style={styles.lockedProgramText}>{user.program}</Text>
+                    <Ionicons name="lock-closed-outline" size={16} color="#64748B" />
+                  </View>
+                </View>
+              ) : null}
+
+              {/* Academic Year */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Academic Year</Text>
+                <View style={styles.chipGrid}>
+                  {SOET_YEARS.map((yr) => {
+                    const selected = academicYear === yr;
+                    return (
+                      <Pressable
+                        key={yr}
+                        style={[
+                          styles.gridChip,
+                          selected && styles.optionCardSelected,
+                        ]}
+                        onPress={() => handleSelectYear(yr)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.optionTextSelected,
+                          ]}
+                        >
+                          {yr}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Current Semester */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Current Semester</Text>
+                {availableSemesters.length > 0 ? (
+                  <View style={styles.chipGrid}>
+                    {availableSemesters.map((sem) => {
+                      const selected = semester === sem;
+                      return (
+                        <Pressable
+                          key={sem}
+                          style={[
+                            styles.gridChip,
+                            selected && styles.optionCardSelected,
+                          ]}
+                          onPress={() => setSemester(sem)}
+                        >
+                          <Text
+                            style={[
+                              styles.chipLabel,
+                              selected && styles.optionTextSelected,
+                            ]}
+                          >
+                            {sem}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : (
+                  <View style={styles.awaitingBox}>
+                    <Ionicons
+                      name="information-circle-outline"
+                      size={16}
+                      color="#64748B"
+                    />
+                    <Text style={styles.awaitingText}>
+                      Select an academic year above to choose your semester.
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Class Division */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Class Division</Text>
+                <View style={styles.divisionRow}>
+                  {SOET_DIVISIONS.map((div) => {
+                    const selected = division === div;
+                    return (
+                      <Pressable
+                        key={div}
+                        style={[
+                          styles.divisionChip,
+                          selected && styles.optionCardSelected,
+                        ]}
+                        onPress={() => setDivision(div)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.optionTextSelected,
+                          ]}
+                        >
+                          {div}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Bio */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Bio (Optional)</Text>
+                  <Text style={styles.charCount}>{bio.length}/280</Text>
+                </View>
+                <TextInput
+                  style={[styles.input, styles.multilineInput]}
+                  placeholder="Introduce yourself to peers and professors..."
+                  placeholderTextColor="#64748B"
+                  value={bio}
+                  onChangeText={setBio}
+                  multiline
+                  numberOfLines={3}
+                  maxLength={280}
+                />
+              </View>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -218,32 +602,75 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 18,
-    gap: 18,
+    paddingBottom: 36,
+    gap: 16,
   },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 6,
+    paddingVertical: 4,
   },
   headerTitle: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: "700",
     color: "#F8FAFC",
+    letterSpacing: -0.3,
+  },
+  headerRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
   domainBadge: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "rgba(16, 185, 129, 0.12)",
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
+    paddingVertical: 6,
+    borderRadius: 12,
     gap: 5,
     borderWidth: 1,
     borderColor: "rgba(16, 185, 129, 0.25)",
   },
   domainBadgeText: {
     fontSize: 11,
+    fontWeight: "600",
+    color: "#10B981",
+  },
+  editHeaderButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.3)",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  editHeaderButtonText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#38BDF8",
+  },
+  pressedScale: {
+    transform: [{ scale: 0.98 }],
+    opacity: 0.85,
+  },
+  successBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.3)",
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  successBannerText: {
+    fontSize: 13,
     fontWeight: "600",
     color: "#10B981",
   },
@@ -257,8 +684,8 @@ const styles = StyleSheet.create({
   identityTopRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 16,
-    marginBottom: 16,
+    gap: 14,
+    marginBottom: 18,
   },
   avatarImage: {
     width: 68,
@@ -277,73 +704,106 @@ const styles = StyleSheet.create({
     borderColor: "#38BDF8",
   },
   avatarInitials: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: "700",
   },
   identityMeta: {
     flex: 1,
   },
   fullName: {
-    fontSize: 18,
+    fontSize: 19,
     fontWeight: "700",
     color: "#F8FAFC",
+    letterSpacing: -0.2,
   },
   emailText: {
     fontSize: 12,
     color: "#94A3B8",
     marginTop: 2,
   },
+  badgeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+  },
   roleBadge: {
-    alignSelf: "flex-start",
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
     borderWidth: 1,
-    marginTop: 8,
   },
   roleBadgeText: {
     fontSize: 10,
     fontWeight: "700",
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
   },
-  idDetailsGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    rowGap: 14,
+  prnPill: {
+    backgroundColor: "#1E293B",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  prnPillText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#CBD5E1",
+  },
+  detailsSection: {
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
     paddingTop: 16,
+    gap: 14,
   },
-  gridItem: {
-    width: "50%",
+  fullRowItem: {
+    width: "100%",
   },
-  gridLabel: {
+  twoColRow: {
+    flexDirection: "row",
+    gap: 12,
+  },
+  colItem: {
+    flex: 1,
+  },
+  detailLabel: {
     fontSize: 11,
     color: "#64748B",
     fontWeight: "500",
   },
-  gridValue: {
+  detailValue: {
     fontSize: 14,
     fontWeight: "600",
     color: "#F1F5F9",
-    marginTop: 2,
+    marginTop: 3,
+    lineHeight: 19,
+  },
+  detailPlaceholder: {
+    color: "#64748B",
+    fontWeight: "500",
   },
   bioContainer: {
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
-    paddingTop: 12,
-    marginTop: 14,
+    paddingTop: 14,
+    marginTop: 16,
   },
-  bioLabel: {
-    fontSize: 11,
-    color: "#64748B",
-    fontWeight: "500",
+  bioHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
   },
   bioText: {
     fontSize: 13,
     color: "#CBD5E1",
-    lineHeight: 18,
-    marginTop: 3,
+    lineHeight: 19,
+    marginTop: 4,
+  },
+  bioEmptyText: {
+    fontSize: 13,
+    color: "#64748B",
+    lineHeight: 19,
+    marginTop: 4,
   },
   sectionCard: {
     backgroundColor: "#111827",
@@ -368,38 +828,41 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
     flex: 1,
-    marginRight: 8,
+    marginRight: 12,
+  },
+  prefIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  prefIconBoxGreen: {
+    backgroundColor: "rgba(16, 185, 129, 0.1)",
+  },
+  prefTextGroup: {
+    flex: 1,
   },
   preferenceTitle: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "600",
     color: "#F1F5F9",
   },
   preferenceSubtitle: {
-    fontSize: 11,
+    fontSize: 12,
     color: "#64748B",
-    marginTop: 1,
+    marginTop: 2,
   },
   divider: {
     height: 1,
     backgroundColor: "#1E293B",
-    marginVertical: 12,
-  },
-  statusPill: {
-    backgroundColor: "#1E293B",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  statusPillText: {
-    fontSize: 11,
-    color: "#94A3B8",
-    fontWeight: "600",
+    marginVertical: 14,
   },
   statusPillActive: {
     backgroundColor: "rgba(16, 185, 129, 0.15)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 8,
   },
   statusPillTextActive: {
@@ -408,7 +871,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   signOutSection: {
-    marginTop: 10,
+    marginTop: 4,
     alignItems: "center",
     gap: 8,
   },
@@ -424,9 +887,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  signOutButtonPressed: {
-    opacity: 0.8,
-  },
   signOutButtonDisabled: {
     opacity: 0.6,
   },
@@ -441,5 +901,177 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 16,
     paddingHorizontal: 16,
+  },
+  // Modal Styles
+  modalSafeArea: {
+    flex: 1,
+    backgroundColor: "#0A0F1D",
+  },
+  modalFlex: {
+    flex: 1,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  modalCancelBtn: {
+    paddingVertical: 4,
+    paddingRight: 8,
+  },
+  modalCancelText: {
+    fontSize: 15,
+    color: "#94A3B8",
+    fontWeight: "500",
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#F8FAFC",
+  },
+  modalSaveBtn: {
+    backgroundColor: "#38BDF8",
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+    minWidth: 64,
+    alignItems: "center",
+  },
+  modalSaveBtnDisabled: {
+    opacity: 0.45,
+  },
+  modalSaveText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#0A0F1D",
+  },
+  modalScroll: {
+    padding: 18,
+    paddingBottom: 40,
+    gap: 20,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(239, 68, 68, 0.35)",
+    borderRadius: 12,
+    padding: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    color: "#FCA5A5",
+  },
+  fieldGroup: {
+    gap: 10,
+  },
+  labelRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#CBD5E1",
+  },
+  charCount: {
+    fontSize: 11,
+    color: "#64748B",
+  },
+  lockedProgramBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 12,
+    opacity: 0.85,
+  },
+  lockedProgramText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
+  optionCardSelected: {
+    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    borderColor: "#38BDF8",
+  },
+  optionTextSelected: {
+    color: "#38BDF8",
+    fontWeight: "600",
+  },
+  chipGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  gridChip: {
+    width: "48.5%",
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  chipLabel: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#CBD5E1",
+  },
+  divisionRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  divisionChip: {
+    flex: 1,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: "center",
+  },
+  awaitingBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    padding: 12,
+  },
+  awaitingText: {
+    flex: 1,
+    fontSize: 12,
+    color: "#64748B",
+  },
+  input: {
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 14,
+    color: "#F8FAFC",
+  },
+  multilineInput: {
+    minHeight: 88,
+    textAlignVertical: "top",
   },
 });

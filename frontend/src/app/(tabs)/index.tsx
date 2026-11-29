@@ -14,7 +14,7 @@ export default function HomeScreen() {
   const { user } = useAuth();
 
   const firstName = user?.full_name?.split(" ")[0] || "Student";
-  const academicInfo = [user?.department, user?.academic_year]
+  const academicInfo = [user?.program || user?.department, user?.academic_year]
     .filter(Boolean)
     .join(" • ") || "DES Pune University";
 

@@ -77,6 +77,8 @@ async def complete_onboarding(
         )
     if body.bio is not None:
         current_user.bio = body.bio.strip() if body.bio else None
+    if body.dm_enabled is not None:
+        current_user.dm_enabled = body.dm_enabled
 
     current_user.is_profile_complete = True
 
