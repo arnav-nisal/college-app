@@ -36,10 +36,10 @@
         }
       ],
       "expo-secure-store",
-      "@react-native-google-signin/google-signin",
+      "@react-native-google-signin/google-signin/app.plugin.js",
       "expo-image",
       "expo-sqlite",
-      "react-native-quick-crypto",
+      "react-native-quick-crypto/app.plugin.js",
       "expo-notifications"
     ],
     "experiments": {
