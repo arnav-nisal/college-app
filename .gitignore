@@ -114,6 +114,7 @@ frontend/android/
 /ios/
 /android/
 *.orig.*
+*.apk
 
 # ==============================================================================
 # LOGS, TEMPORARY FILES & OS ARTIFACTS
