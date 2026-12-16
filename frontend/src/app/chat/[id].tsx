@@ -1579,7 +1579,9 @@ const styles = StyleSheet.create({
     fontSize: 22,
   },
   bubbleMine: {
-    backgroundColor: Colors.primaryDeep,
+    backgroundColor: "#1E293B",
+    borderWidth: 1,
+    borderColor: "#334155",
     borderBottomRightRadius: 4,
     ...CardElevation,
   },
@@ -1611,7 +1613,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   bubbleTextMine: {
-    color: "#FFFFFF",
+    color: "#F8FAFC",
   },
   encryptedPlaceholder: {
     fontStyle: "italic",
@@ -1629,7 +1631,7 @@ const styles = StyleSheet.create({
     color: "#64748B",
   },
   bubbleTimeMine: {
-    color: "#BAE6FD",
+    color: "#94A3B8",
   },
   typingBar: {
     flexDirection: "row",
