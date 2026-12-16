@@ -389,3 +389,15 @@ export async function unregisterPushToken(
     method: "DELETE",
   });
 }
+
+export async function testPushNotification(): Promise<{
+  tokens_targeted: number;
+  expo_response: unknown[];
+}> {
+  return request<{ tokens_targeted: number; expo_response: unknown[] }>(
+    "/chat/push-token/test",
+    {
+      method: "POST",
+    }
+  );
+}

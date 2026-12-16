@@ -1068,3 +1068,137 @@ async def test_push_tokens_and_privacy_preserving_dispatch(
     assert len(dispatched) == 2
     assert alice.id != bob.id
 
+
+@pytest.mark.asyncio
+async def test_push_test_endpoint_400_and_200(client, test_db, monkeypatch):
+    """POST /chat/push-token/test returns 400 without token and 200 with mocked Expo dispatch."""
+    _, h_user = await _create_user(
+        test_db, email="2024410@despu.edu.in", full_name="Test Push User"
+    )
+
+    res_empty = await client.post("/chat/push-token/test", headers=h_user)
+    assert res_empty.status_code == 400
+    assert "no push token" in res_empty.json()["detail"].lower()
+
+    reg = await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[test-token-1]", "platform": "android"},
+        headers=h_user,
+    )
+    assert reg.status_code == 200
+
+    captured: list[list[dict]] = []
+
+    async def fake_send(messages: list[dict], *, db=None) -> list[dict]:
+        captured.append(messages)
+        return [{"status": "ok", "id": "ticket-123"}]
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", fake_send)
+
+    res_ok = await client.post("/chat/push-token/test", headers=h_user)
+    assert res_ok.status_code == 200
+    body = res_ok.json()
+    assert body["tokens_targeted"] == 1
+    assert body["expo_response"] == [{"status": "ok", "id": "ticket-123"}]
+    assert len(captured) == 1
+    assert captured[0][0]["channelId"] == "despu-messages"
+    assert captured[0][0]["priority"] == "high"
+    assert captured[0][0]["sound"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_device_not_registered_prunes_stale_token(client, test_db, monkeypatch):
+    """DeviceNotRegistered ticket from Expo deletes the stale token from user_push_tokens."""
+    import chat_push
+    from app.models import UserPushToken
+    from sqlalchemy import select
+
+    user, h_user = await _create_user(
+        test_db, email="2024411@despu.edu.in", full_name="Prune User"
+    )
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[valid-tok]", "platform": "android"},
+        headers=h_user,
+    )
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[stale-tok]", "platform": "android"},
+        headers=h_user,
+    )
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "data": [
+                    {"status": "ok", "id": "ok-1"},
+                    {
+                        "status": "error",
+                        "message": "Not registered",
+                        "details": {"error": "DeviceNotRegistered"},
+                    },
+                ]
+            }
+
+    async def fake_post(self, url, json=None, headers=None):
+        return FakeResponse()
+
+    monkeypatch.setattr(chat_push.httpx.AsyncClient, "post", fake_post)
+
+    tickets = await chat_push.send_expo_push_notifications(
+        [
+            {"to": "ExponentPushToken[valid-tok]", "title": "Hi", "body": "1"},
+            {"to": "ExponentPushToken[stale-tok]", "title": "Hi", "body": "2"},
+        ],
+        db=test_db,
+    )
+    assert len(tickets) == 2
+
+    remaining = list(
+        (
+            await test_db.execute(
+                select(UserPushToken.expo_push_token).where(
+                    UserPushToken.user_id == user.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert remaining == ["ExponentPushToken[valid-tok]"]
+
+
+@pytest.mark.asyncio
+async def test_ws_disconnect_clears_presence_immediately(test_db):
+    """Disconnecting the last WebSocket clears Redis presence and marks user offline immediately."""
+    from types import SimpleNamespace
+    from chat_realtime import ChatRealtimeManager
+
+    user, _ = await _create_user(
+        test_db, email="2024412@despu.edu.in", full_name="Presence User"
+    )
+
+    deleted_keys: list[str] = []
+
+    class FakeRedis:
+        async def delete(self, key: str):
+            deleted_keys.append(key)
+
+    manager = ChatRealtimeManager()
+    manager._redis = FakeRedis()  # type: ignore[assignment]
+    fake_ws = object()
+
+    manager.connect(fake_ws, user.id, [])  # type: ignore[arg-type]
+    assert manager.is_user_connected(user.id) is True
+
+    is_offline = manager.disconnect(fake_ws, user.id)  # type: ignore[arg-type]
+    assert is_offline is True
+    assert manager.is_user_connected(user.id) is False
+
+    await manager.clear_presence(user.id)
+    assert deleted_keys == [f"online:{user.id}"]
+
+

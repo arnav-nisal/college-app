@@ -21,11 +21,13 @@ class ChatSocketManager {
   private token: string | null = null;
   private userId: string | null = null;
   private shouldConnect = false;
+  private isBackgrounded = false;
   private backoffMs = INITIAL_BACKOFF_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private appStateSub: { remove: () => void } | null = null;
   private listeners = new Set<SocketListener>();
+  private reconnectListeners = new Set<() => void>();
   private conversationListeners = new Map<string, Set<SocketListener>>();
   private lastTypingSentAt = new Map<string, number>();
 
@@ -58,6 +60,7 @@ class ChatSocketManager {
 
   disconnect(): void {
     this.shouldConnect = false;
+    this.isBackgrounded = false;
     this.token = null;
     this.userId = null;
     this.backoffMs = INITIAL_BACKOFF_MS;
@@ -78,6 +81,13 @@ class ChatSocketManager {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  subscribeReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
     };
   }
 
@@ -122,7 +132,18 @@ class ChatSocketManager {
   }
 
   private handleAppStateChange = (nextState: AppStateStatus): void => {
+    if (nextState === "background" || nextState === "inactive") {
+      this.isBackgrounded = true;
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.cleanupSocket();
+      return;
+    }
+
     if (nextState === "active" && this.shouldConnect) {
+      this.isBackgrounded = false;
       if (
         !this.ws ||
         (this.ws.readyState !== WebSocket.OPEN &&
@@ -130,6 +151,9 @@ class ChatSocketManager {
       ) {
         this.backoffMs = INITIAL_BACKOFF_MS;
         this.openSocket();
+      }
+      for (const listener of this.reconnectListeners) {
+        listener();
       }
     }
   };
@@ -213,7 +237,7 @@ class ChatSocketManager {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer || !this.shouldConnect) return;
+    if (this.reconnectTimer || !this.shouldConnect || this.isBackgrounded) return;
     const delay = this.backoffMs;
     this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS);
     this.reconnectTimer = setTimeout(() => {

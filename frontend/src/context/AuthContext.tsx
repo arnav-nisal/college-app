@@ -21,7 +21,7 @@ import { OnboardingPayload, User } from "../types/auth";
 import { clearDecryptedTextCache } from "../services/chatCrypto";
 import { clearChatCache, initChatDb } from "../services/chatDb";
 import {
-  registerForChatPushNotifications,
+  registerForPushNotificationsAsync,
   unregisterChatPushNotifications,
 } from "../services/chatPush";
 import { chatSocket } from "../services/chatSocket";
@@ -102,6 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         if (isMounted) {
           setToken(storedToken);
           setUser(currentUser);
+          void registerForPushNotificationsAsync();
         }
       } catch (err: unknown) {
         const status = (err as { status?: number })?.status;
@@ -131,7 +132,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       const rafId = requestAnimationFrame(() => {
         void initChatDb();
         chatSocket.connect(token, user.id);
-        void registerForChatPushNotifications();
+        void registerForPushNotificationsAsync();
       });
       return () => cancelAnimationFrame(rafId);
     }
@@ -166,6 +167,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       await saveStoredToken(tokenResponse.access_token);
       setToken(tokenResponse.access_token);
       setUser(tokenResponse.user);
+      void registerForPushNotificationsAsync();
       return tokenResponse.user;
     },
     []
@@ -177,6 +179,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       await saveStoredToken(tokenResponse.access_token);
       setToken(tokenResponse.access_token);
       setUser(tokenResponse.user);
+      void registerForPushNotificationsAsync();
       return tokenResponse.user;
     },
     []

@@ -153,12 +153,15 @@ class ChatRealtimeManager:
         for conv_id in conv_set:
             self._conversation_sockets.setdefault(conv_id, set()).add(websocket)
 
-    def disconnect(self, websocket: WebSocket, user_id: UUID) -> None:
+    def disconnect(self, websocket: WebSocket, user_id: UUID) -> bool:
+        user_now_offline = False
         user_socks = self._user_sockets.get(user_id)
         if user_socks is not None:
             user_socks.discard(websocket)
             if not user_socks:
                 self._user_sockets.pop(user_id, None)
+                self._last_presence_refresh.pop(user_id, None)
+                user_now_offline = True
 
         conv_set = self._socket_conversations.pop(websocket, set())
         for conv_id in conv_set:
@@ -167,6 +170,17 @@ class ChatRealtimeManager:
                 room_socks.discard(websocket)
                 if not room_socks:
                     self._conversation_sockets.pop(conv_id, None)
+
+        return user_now_offline
+
+    async def clear_presence(self, user_id: UUID) -> None:
+        """Immediately clear online:{user_id} in Redis when last socket closes."""
+        self._last_presence_refresh.pop(user_id, None)
+        if self._redis is not None:
+            try:
+                await self._redis.delete(f"online:{user_id}")
+            except Exception as exc:
+                logger.warning("Failed to clear Redis presence: %s", exc)
 
     def join_conversation(self, websocket: WebSocket, conversation_id: UUID) -> None:
         conv_set = self._socket_conversations.setdefault(websocket, set())
@@ -373,4 +387,6 @@ async def chat_websocket(
     except WebSocketDisconnect:
         pass
     finally:
-        chat_realtime_manager.disconnect(websocket, user.id)
+        is_now_offline = chat_realtime_manager.disconnect(websocket, user.id)
+        if is_now_offline:
+            await chat_realtime_manager.clear_presence(user.id)

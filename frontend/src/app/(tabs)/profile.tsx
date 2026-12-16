@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Image,
   KeyboardAvoidingView,
   Modal,
@@ -16,7 +17,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
-import { ApiError } from "../../services/api";
+import { ApiError, testPushNotification } from "../../services/api";
+import {
+  getPushDiagnostics,
+  PushDiagnostics,
+  registerForPushNotificationsAsync,
+} from "../../services/chatPush";
 import {
   SOET_DEPARTMENT,
   SOET_DIVISIONS,
@@ -50,6 +56,12 @@ export default function ProfileScreen() {
 
   // Direct messaging toggle state
   const [isTogglingDm, setIsTogglingDm] = useState(false);
+
+  // Push diagnostics & test state
+  const [pushDiag, setPushDiag] = useState<PushDiagnostics>(() =>
+    getPushDiagnostics()
+  );
+  const [isTestingPush, setIsTestingPush] = useState(false);
 
   const extractedPrn =
     user?.college_id || (user?.email ? user.email.split("@")[0] : "");
@@ -146,6 +158,49 @@ export default function ProfileScreen() {
       console.warn("Failed to toggle DM preference:", err);
     } finally {
       setIsTogglingDm(false);
+    }
+  };
+
+  const handleTestPushNotification = async () => {
+    if (isTestingPush) return;
+    setIsTestingPush(true);
+    try {
+      if (pushDiag.status !== "registered") {
+        await registerForPushNotificationsAsync();
+        setPushDiag(getPushDiagnostics());
+      }
+      const res = await testPushNotification();
+      setPushDiag(getPushDiagnostics());
+      Alert.alert(
+        "Test Notification Sent",
+        `Dispatched to ${res.tokens_targeted} registered device(s).`
+      );
+    } catch (err: unknown) {
+      setPushDiag(getPushDiagnostics());
+      const msg =
+        err instanceof ApiError || err instanceof Error
+          ? err.message
+          : "Failed to send test notification.";
+      Alert.alert("Push Test Failed", msg);
+    } finally {
+      setIsTestingPush(false);
+    }
+  };
+
+  const getPushStatusLabel = (): string => {
+    switch (pushDiag.status) {
+      case "registered":
+        return pushDiag.tokenPreview
+          ? `Registered (${pushDiag.tokenPreview})`
+          : "Registered";
+      case "denied":
+        return "Permission Denied";
+      case "unavailable":
+        return pushDiag.error || "Unavailable on this device";
+      case "error":
+        return `Error: ${pushDiag.error || "Registration failed"}`;
+      default:
+        return "Not registered yet";
     }
   };
 
@@ -549,6 +604,41 @@ export default function ProfileScreen() {
                 {user?.is_profile_complete ? "Complete" : "Pending"}
               </Text>
             </View>
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.preferenceRow}>
+            <View style={styles.preferenceLeft}>
+              <View style={styles.prefIconBox}>
+                <Ionicons
+                  name="notifications-outline"
+                  size={18}
+                  color="#38BDF8"
+                />
+              </View>
+              <View style={styles.prefTextGroup}>
+                <Text style={styles.preferenceTitle}>Push Notifications</Text>
+                <Text style={styles.preferenceSubtitle} numberOfLines={2}>
+                  {getPushStatusLabel()}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              style={({ pressed }) => [
+                styles.testPushButton,
+                pressed && styles.pressedScale,
+                isTestingPush && { opacity: 0.6 },
+              ]}
+              onPress={handleTestPushNotification}
+              disabled={isTestingPush}
+            >
+              {isTestingPush ? (
+                <ActivityIndicator size="small" color="#38BDF8" />
+              ) : (
+                <Text style={styles.testPushButtonText}>Test Notification</Text>
+              )}
+            </Pressable>
           </View>
         </View>
 
@@ -1142,6 +1232,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: "#10B981",
     fontWeight: "600",
+  },
+  testPushButton: {
+    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.35)",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    minWidth: 108,
+    alignItems: "center",
+  },
+  testPushButtonText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#38BDF8",
   },
   signOutSection: {
     marginTop: 4,

@@ -44,6 +44,7 @@ import {
   markCachedMessageDeleted,
   upsertMessages,
 } from "../../services/chatDb";
+import { setActiveConversationId } from "../../services/chatPush";
 import { chatSocket } from "../../services/chatSocket";
 import type { ChatMessage, ConversationType } from "../../types/chat";
 
@@ -375,10 +376,29 @@ export default function ChatThreadScreen() {
     mergeMessagesDesc,
   ]);
 
-  // Live WebSocket subscription
+  // Live WebSocket subscription + active conversation tracking for foreground push suppression
   useEffect(() => {
     if (!conversationId) return;
+    setActiveConversationId(conversationId);
     chatSocket.joinConversation(conversationId);
+
+    const unsubReconnect = chatSocket.subscribeReconnect(() => {
+      chatSocket.joinConversation(conversationId);
+      void (async () => {
+        try {
+          const res = await fetchMessages(conversationId, null, 30);
+          const decrypted = await decryptMessageBatch(
+            res.messages,
+            isE2ee,
+            peerId
+          );
+          await upsertMessages(decrypted);
+          setMessages((prev) => mergeMessagesDesc(prev, decrypted));
+        } catch {
+          // Best-effort foreground sync
+        }
+      })();
+    });
 
     const unsub = chatSocket.subscribeConversation(conversationId, (event) => {
       if (event.conversation_id !== conversationId) return;
@@ -435,6 +455,8 @@ export default function ChatThreadScreen() {
     });
 
     return () => {
+      setActiveConversationId(null);
+      unsubReconnect();
       unsub();
       if (typingClearTimer.current) {
         clearTimeout(typingClearTimer.current);

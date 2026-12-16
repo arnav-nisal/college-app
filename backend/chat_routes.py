@@ -1233,6 +1233,47 @@ async def unregister_push_token(
     return None
 
 
+@router.post("/push-token/test")
+async def test_push_notification(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    tokens = list(
+        (
+            await db.execute(
+                select(UserPushToken.expo_push_token).where(
+                    UserPushToken.user_id == current_user.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not tokens:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No push token registered for this account yet.",
+        )
+
+    payloads = [
+        {
+            "to": tok,
+            "sound": "default",
+            "priority": "high",
+            "title": "DESPU Connect",
+            "body": "Push notifications are active!",
+            "channelId": "despu-messages",
+            "data": {"type": "push_test"},
+        }
+        for tok in tokens
+    ]
+    expo_response = await send_expo_push_notifications(payloads, db=db)
+    return {
+        "tokens_targeted": len(tokens),
+        "expo_response": expo_response,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tamper-Proof Reporting & Superadmin Moderation
 # ---------------------------------------------------------------------------

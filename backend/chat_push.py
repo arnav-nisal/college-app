@@ -3,6 +3,11 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import AsyncSessionLocal
+from app.models import UserPushToken
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +40,7 @@ def build_expo_push_messages(
         {
             "to": token,
             "sound": "default",
+            "priority": "high",
             "title": title,
             "body": body,
             "data": data,
@@ -44,10 +50,38 @@ def build_expo_push_messages(
     ]
 
 
-async def send_expo_push_notifications(messages: list[dict[str, Any]]) -> None:
-    """Send push notifications via Expo Push API; logs warnings on error."""
-    if not messages:
+async def _prune_stale_tokens(
+    stale_tokens: list[str], db: AsyncSession | None = None
+) -> None:
+    if not stale_tokens:
         return
+    try:
+        stmt = delete(UserPushToken).where(
+            UserPushToken.expo_push_token.in_(stale_tokens)
+        )
+        if db is not None:
+            await db.execute(stmt)
+            await db.commit()
+        else:
+            async with AsyncSessionLocal() as session:
+                await session.execute(stmt)
+                await session.commit()
+        logger.info("Pruned %d stale Expo push token(s)", len(stale_tokens))
+    except Exception as exc:
+        logger.warning("Failed to prune stale Expo push tokens: %s", exc)
+
+
+async def send_expo_push_notifications(
+    messages: list[dict[str, Any]],
+    *,
+    db: AsyncSession | None = None,
+) -> list[dict[str, Any]]:
+    """Send push notifications via Expo Push API, log ticket errors, and prune DeviceNotRegistered tokens."""
+    if not messages:
+        return []
+
+    all_tickets: list[dict[str, Any]] = []
+    stale_tokens: list[str] = []
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -65,7 +99,45 @@ async def send_expo_push_notifications(messages: list[dict[str, Any]]) -> None:
                     logger.warning(
                         "Expo push API returned %s: %s",
                         response.status_code,
-                        response.text[:200],
+                        response.text[:300],
                     )
+                    continue
+
+                try:
+                    payload = response.json()
+                except ValueError:
+                    logger.warning("Expo push API returned non-JSON response")
+                    continue
+
+                tickets = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(tickets, list):
+                    continue
+
+                for msg, ticket in zip(batch, tickets):
+                    if not isinstance(ticket, dict):
+                        continue
+                    all_tickets.append(ticket)
+                    if ticket.get("status") == "error":
+                        details = ticket.get("details")
+                        error_code = (
+                            details.get("error")
+                            if isinstance(details, dict)
+                            else None
+                        )
+                        err_msg = ticket.get("message")
+                        token_preview = str(msg.get("to", ""))[:24]
+                        logger.warning(
+                            "Expo push ticket error (token=%s..., error=%s): %s",
+                            token_preview,
+                            error_code,
+                            err_msg,
+                        )
+                        if error_code == "DeviceNotRegistered" and msg.get("to"):
+                            stale_tokens.append(str(msg["to"]))
     except Exception as exc:
         logger.warning("Failed to dispatch Expo push notifications: %s", exc)
+
+    if stale_tokens:
+        await _prune_stale_tokens(stale_tokens, db=db)
+
+    return all_tickets
