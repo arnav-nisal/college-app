@@ -1,104 +1,150 @@
 import React from "react";
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 export default function RoleSelectScreen() {
   const router = useRouter();
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Top Navigation */}
         <View style={styles.navRow}>
           <Pressable
-            style={styles.backButton}
+            style={({ pressed }) => [
+              styles.backButton,
+              pressed && styles.pressed,
+            ]}
             onPress={() => router.back()}
             hitSlop={8}
           >
-            <Ionicons name="arrow-back" size={20} color="#F1F5F9" />
+            <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
           </Pressable>
           <Text style={styles.navTitle}>Select Your Portal</Text>
-          <View style={{ width: 36 }} />
+          <View style={{ width: 38 }} />
         </View>
 
         {/* Content Header */}
         <View style={styles.header}>
           <Text style={styles.heading}>Choose Your Role</Text>
           <Text style={styles.subheading}>
-            Select your university affiliation to access personalized campus services.
+            Sign in through your dedicated DESPU portal for tailored campus
+            permissions and digital ID verification.
           </Text>
         </View>
 
         {/* Role Cards */}
         <View style={styles.cardsContainer}>
-          {/* Student Card */}
+          {/* Student Portal Card */}
           <Pressable
             style={({ pressed }) => [
               styles.card,
-              pressed && styles.cardPressed,
+              pressed && styles.studentCardPressed,
             ]}
             onPress={() => router.push("/login")}
           >
-            <View style={styles.cardIconBox}>
-              <Ionicons name="school-outline" size={28} color="#38BDF8" />
-            </View>
-            <View style={styles.cardContent}>
-              <View style={styles.cardTitleRow}>
-                <Text style={styles.cardTitle}>Student Portal</Text>
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>PRN Login</Text>
-                </View>
+            <View style={styles.cardTopRow}>
+              <View style={styles.cardIconBox}>
+                <Ionicons
+                  name="school-outline"
+                  size={28}
+                  color={Colors.primary}
+                />
               </View>
-              <Text style={styles.cardDescription}>
-                For enrolled students. Sign in with your official university email (e.g. 1012511059@despu.edu.in).
-              </Text>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>STUDENT PORTAL</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textMuted}
+              />
             </View>
-            <Ionicons name="chevron-forward" size={20} color="#64748B" />
+
+            <Text style={styles.cardTitle}>Student Portal</Text>
+            <Text style={styles.cardDescription}>
+              For enrolled DESPU students. Access class broadcasts, encrypted
+              DMs, schedules, and your Digital Student ID.
+            </Text>
+
+            <View style={styles.emailHintBox}>
+              <Ionicons
+                name="mail-outline"
+                size={14}
+                color={Colors.primary}
+              />
+              <Text style={styles.emailHintText}>PRN@despu.edu.in</Text>
+            </View>
           </Pressable>
 
-          {/* Faculty / Staff Card */}
+          {/* Faculty & Staff Portal Card */}
           <Pressable
             style={({ pressed }) => [
               styles.card,
-              pressed && styles.cardPressed,
+              styles.facultyCard,
+              pressed && styles.facultyCardPressed,
             ]}
             onPress={() => router.push("/faculty-login")}
           >
-            <View style={[styles.cardIconBox, styles.facultyIconBox]}>
-              <Ionicons name="briefcase-outline" size={28} color="#A855F7" />
-            </View>
-            <View style={styles.cardContent}>
-              <View style={styles.cardTitleRow}>
-                <Text style={styles.cardTitle}>Faculty & Staff Portal</Text>
-                <View style={[styles.badge, styles.facultyBadge]}>
-                  <Text style={[styles.badgeText, styles.facultyBadgeText]}>
-                    Staff ID
-                  </Text>
-                </View>
+            <View style={styles.cardTopRow}>
+              <View style={[styles.cardIconBox, styles.facultyIconBox]}>
+                <Ionicons
+                  name="briefcase-outline"
+                  size={28}
+                  color={Colors.faculty}
+                />
               </View>
-              <Text style={styles.cardDescription}>
-                Teaching, Non-Teaching, HODs, Deans, and Leadership.
+              <View style={[styles.badge, styles.facultyBadge]}>
+                <Text style={[styles.badgeText, styles.facultyBadgeText]}>
+                  FACULTY & STAFF
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textMuted}
+              />
+            </View>
+
+            <Text style={styles.cardTitle}>Faculty & Staff Portal</Text>
+            <Text style={styles.cardDescription}>
+              Teaching, Non-Teaching, HODs, Deans, and Leadership. Manage
+              broadcasts, student DM privacy, and campus operations.
+            </Text>
+
+            <View style={[styles.emailHintBox, styles.facultyEmailHintBox]}>
+              <Ionicons
+                name="mail-outline"
+                size={14}
+                color={Colors.facultyLight}
+              />
+              <Text
+                style={[styles.emailHintText, styles.facultyEmailHintText]}
+              >
+                fname.lname@despu.edu.in
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={20} color="#64748B" />
           </Pressable>
         </View>
 
         {/* Bottom Note */}
         <View style={styles.footer}>
-          <Ionicons name="information-circle-outline" size={16} color="#64748B" />
+          <Ionicons
+            name="shield-checkmark-outline"
+            size={15}
+            color={Colors.textMuted}
+          />
           <Text style={styles.footerText}>
-            All university roles require authentic @despu.edu.in Google credentials.
+            Both portals enforce verified @despu.edu.in Google authentication.
           </Text>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -106,14 +152,18 @@ export default function RoleSelectScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   container: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 24,
     justifyContent: "space-between",
+    maxWidth: 520,
+    width: "100%",
+    alignSelf: "center",
+    gap: 20,
   },
   navRow: {
     flexDirection: "row",
@@ -121,115 +171,143 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#111827",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
+  },
+  pressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.97 }],
   },
   navTitle: {
     fontSize: 15,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   header: {
-    marginTop: 20,
-    marginBottom: 8,
+    marginTop: 4,
   },
   heading: {
+    ...Typography.h1,
     fontSize: 28,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    letterSpacing: -0.5,
+    color: Colors.textPrimary,
   },
   subheading: {
-    fontSize: 14,
-    color: "#94A3B8",
+    ...Typography.body,
+    color: Colors.textSecondary,
     marginTop: 8,
-    lineHeight: 20,
   },
   cardsContainer: {
     gap: 16,
-    marginVertical: "auto",
   },
   card: {
-    backgroundColor: "#111827",
-    borderRadius: 18,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
     padding: 20,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 16,
+    borderColor: Colors.border,
+    gap: 12,
+    ...CardElevation,
   },
-  cardPressed: {
-    borderColor: "#38BDF8",
+  facultyCard: {
+    borderColor: "rgba(168, 85, 247, 0.28)",
+  },
+  studentCardPressed: {
+    borderColor: Colors.primary,
     transform: [{ scale: 0.99 }],
   },
+  facultyCardPressed: {
+    borderColor: Colors.faculty,
+    transform: [{ scale: 0.99 }],
+  },
+  cardTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
   cardIconBox: {
-    width: 54,
-    height: 54,
-    borderRadius: 16,
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    width: 52,
+    height: 52,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.primarySoft,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.primaryBorder,
     alignItems: "center",
     justifyContent: "center",
   },
   facultyIconBox: {
-    backgroundColor: "rgba(168, 85, 247, 0.12)",
-    borderColor: "rgba(168, 85, 247, 0.25)",
-  },
-  cardContent: {
-    flex: 1,
-  },
-  cardTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginBottom: 4,
-  },
-  cardTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    backgroundColor: Colors.facultySoft,
+    borderColor: Colors.facultyBorder,
   },
   badge: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
+    flex: 1,
+    alignSelf: "center",
+    alignItems: "flex-start",
   },
   badgeText: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#38BDF8",
-    letterSpacing: 0.5,
+    color: Colors.primary,
+    letterSpacing: 0.8,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    overflow: "hidden",
   },
-  facultyBadge: {
-    backgroundColor: "rgba(168, 85, 247, 0.15)",
-  },
+  facultyBadge: {},
   facultyBadgeText: {
-    color: "#A855F7",
+    color: Colors.facultyLight,
+    backgroundColor: Colors.facultySoft,
+  },
+  cardTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: Colors.textPrimary,
   },
   cardDescription: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+    lineHeight: 18,
+  },
+  emailHintBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    alignSelf: "flex-start",
+  },
+  facultyEmailHintBox: {
+    borderColor: "rgba(168, 85, 247, 0.22)",
+  },
+  emailHintText: {
     fontSize: 12,
-    color: "#94A3B8",
-    lineHeight: 17,
+    fontWeight: "600",
+    color: Colors.primary,
+  },
+  facultyEmailHintText: {
+    color: Colors.facultyLight,
   },
   footer: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
   },
   footerText: {
     fontSize: 11,
-    color: "#64748B",
+    color: Colors.textMuted,
     textAlign: "center",
   },
 });

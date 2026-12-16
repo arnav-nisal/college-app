@@ -12,6 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
+import { CardElevation, Colors, Radii } from "../constants/theme";
 import {
   fetchAdminReports,
   updateAdminReportStatus,
@@ -289,7 +290,7 @@ export default function ModerationReportsScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   header: {
     flexDirection: "row",
@@ -297,16 +298,17 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 16,
     paddingVertical: 12,
+    backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.border,
   },
   backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#111827",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -382,12 +384,13 @@ const styles = StyleSheet.create({
     color: "#64748B",
   },
   reportCard: {
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 16,
-    padding: 14,
+    borderColor: Colors.border,
+    borderRadius: Radii.lg,
+    padding: 15,
     gap: 12,
+    ...CardElevation,
   },
   cardTopRow: {
     flexDirection: "row",

@@ -19,6 +19,7 @@ import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
 import { useAuth } from "../../context/AuthContext";
+import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
   deleteChatMessage,
@@ -1042,13 +1043,13 @@ export default function ChatThreadScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   flexOne: {
     flex: 1,
   },
   pressed: {
-    opacity: 0.8,
+    opacity: 0.82,
   },
   header: {
     flexDirection: "row",
@@ -1056,16 +1057,17 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 10,
+    backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.border,
   },
   backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#111827",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1165,13 +1167,14 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   bubbleMine: {
-    backgroundColor: "#0284C7",
+    backgroundColor: Colors.primaryDeep,
     borderBottomRightRadius: 4,
+    ...CardElevation,
   },
   bubbleOther: {
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     borderBottomLeftRadius: 4,
   },
   replyQuote: {
@@ -1274,26 +1277,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    backgroundColor: "#0A0F1D",
+    borderTopColor: Colors.border,
+    backgroundColor: Colors.bgElevated,
   },
   composerInput: {
     flex: 1,
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 20,
-    paddingHorizontal: 14,
+    borderColor: Colors.border,
+    borderRadius: Radii.xl,
+    paddingHorizontal: 16,
     paddingVertical: 10,
     fontSize: 14,
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
     maxHeight: 110,
   },
   sendButton: {
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: "#38BDF8",
+    backgroundColor: Colors.primary,
     alignItems: "center",
     justifyContent: "center",
   },

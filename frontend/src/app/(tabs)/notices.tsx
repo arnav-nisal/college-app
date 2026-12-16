@@ -1,14 +1,13 @@
 import React from "react";
-import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function NoticesScreen() {
+  const router = useRouter();
+
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Top Header */}
@@ -19,30 +18,62 @@ export default function NoticesScreen() {
         </Text>
       </View>
 
-      {/* Coming Soon Container */}
       <ScrollView
-        contentContainerStyle={styles.emptyContainer}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.emptyIconCircle}>
-          <Ionicons name="megaphone-outline" size={36} color="#38BDF8" />
-        </View>
+        <View style={styles.moduleCard}>
+          <View style={styles.moduleHeader}>
+            <View style={styles.iconCircle}>
+              <Ionicons
+                name="megaphone-outline"
+                size={28}
+                color={Colors.gold}
+              />
+            </View>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>UPCOMING MODULE</Text>
+            </View>
+          </View>
 
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>COMING SOON</Text>
-        </View>
-
-        <Text style={styles.emptyTitle}>Notices Portal</Text>
-        <Text style={styles.emptySubtitle}>
-          Official circulars, departmental announcements, and university broadcast notices will be published here directly by the administration.
-        </Text>
-
-        <View style={styles.infoCard}>
-          <Ionicons name="information-circle-outline" size={18} color="#38BDF8" />
-          <Text style={styles.infoText}>
-            Broadcasts will be targeted to your school and department.
+          <Text style={styles.moduleTitle}>Official Notices Portal</Text>
+          <Text style={styles.moduleSubtitle}>
+            Signed departmental circulars, academic calendars, and urgent
+            campus-wide bulletins will be published here directly by HODs,
+            Deans, and administration.
           </Text>
+
+          <View style={styles.infoRow}>
+            <Ionicons
+              name="checkmark-circle-outline"
+              size={16}
+              color={Colors.emerald}
+            />
+            <Text style={styles.infoText}>
+              Targeted by school, department, and semester
+            </Text>
+          </View>
         </View>
+
+        <Pressable
+          style={({ pressed }) => [styles.ctaCard, pressed && styles.pressed]}
+          onPress={() => router.push("/(tabs)/messages")}
+        >
+          <View style={styles.ctaIcon}>
+            <Ionicons name="chatbubbles" size={20} color={Colors.primary} />
+          </View>
+          <View style={styles.ctaTextGroup}>
+            <Text style={styles.ctaTitle}>Open Broadcast Channels</Text>
+            <Text style={styles.ctaSubtitle}>
+              Live official announcements are active today in Messages
+            </Text>
+          </View>
+          <Ionicons
+            name="chevron-forward"
+            size={18}
+            color={Colors.textMuted}
+          />
+        </Pressable>
       </ScrollView>
     </SafeAreaView>
   );
@@ -51,86 +82,126 @@ export default function NoticesScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
+  },
+  pressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.99 }],
   },
   header: {
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 12,
+    backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.border,
   },
   headerTitle: {
     fontSize: 22,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   headerSubtitle: {
     fontSize: 12,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     marginTop: 2,
   },
-  emptyContainer: {
-    flexGrow: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 28,
-    paddingBottom: 40,
+  scrollContent: {
+    padding: 18,
+    gap: 14,
   },
-  emptyIconCircle: {
-    width: 76,
-    height: 76,
-    borderRadius: 26,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+  moduleCard: {
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.border,
+    borderRadius: Radii.xl,
+    padding: 20,
+    gap: 12,
+    ...CardElevation,
+  },
+  moduleHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  iconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    backgroundColor: Colors.goldSoft,
+    borderWidth: 1,
+    borderColor: Colors.goldBorder,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 16,
   },
   badge: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
+    backgroundColor: Colors.goldSoft,
+    borderWidth: 1,
+    borderColor: Colors.goldBorder,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 8,
-    marginBottom: 12,
   },
   badgeText: {
-    color: "#38BDF8",
-    fontSize: 11,
+    color: Colors.goldLight,
+    fontSize: 10,
     fontWeight: "700",
     letterSpacing: 0.8,
   },
-  emptyTitle: {
+  moduleTitle: {
     fontSize: 18,
     fontWeight: "700",
-    color: "#F8FAFC",
-    textAlign: "center",
-    marginBottom: 8,
+    color: Colors.textPrimary,
   },
-  emptySubtitle: {
+  moduleSubtitle: {
+    ...Typography.body,
     fontSize: 13,
-    color: "#94A3B8",
-    textAlign: "center",
-    lineHeight: 19,
-    marginBottom: 20,
+    color: Colors.textSecondary,
   },
-  infoCard: {
+  infoRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
-    maxWidth: 340,
+    gap: 8,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
   },
   infoText: {
-    flex: 1,
     fontSize: 12,
-    color: "#64748B",
-    lineHeight: 16,
+    color: Colors.textSecondary,
+  },
+  ctaCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.lg,
+    padding: 16,
+    gap: 12,
+    ...CardElevation,
+  },
+  ctaIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  ctaTextGroup: {
+    flex: 1,
+  },
+  ctaTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: Colors.textPrimary,
+  },
+  ctaSubtitle: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    marginTop: 2,
   },
 });

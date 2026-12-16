@@ -16,6 +16,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
 import { FacultyCategory } from "../types/auth";
+import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 import {
   SOET_DEPARTMENT,
   SOET_DIVISIONS,
@@ -207,7 +208,7 @@ export default function OnboardingScreen() {
               <Ionicons
                 name={isFaculty ? "briefcase" : "sparkles"}
                 size={28}
-                color={isFaculty ? "#A855F7" : "#38BDF8"}
+                color={isFaculty ? Colors.faculty : Colors.primary}
               />
             </View>
             <Text style={styles.title}>
@@ -219,21 +220,33 @@ export default function OnboardingScreen() {
                 : "Verify your credentials and select your academic division for DES Pune University."}
             </Text>
 
-            {/* Completion Indicator */}
-            <View
-              style={[
-                styles.progressPill,
-                isFaculty && styles.facultyProgressPill,
-              ]}
-            >
-              <Text
+            {/* Verified Google Name Chip + Progress Pill */}
+            <View style={styles.headerChipsRow}>
+              <View style={styles.googleNameChip}>
+                <Ionicons
+                  name="logo-google"
+                  size={12}
+                  color={Colors.emerald}
+                />
+                <Text style={styles.googleNameChipText} numberOfLines={1}>
+                  {user?.full_name || "DESPU Member"}
+                </Text>
+              </View>
+              <View
                 style={[
-                  styles.progressPillText,
-                  isFaculty && styles.facultyProgressPillText,
+                  styles.progressPill,
+                  isFaculty && styles.facultyProgressPill,
                 ]}
               >
-                {completedCount} of {isFaculty ? 3 : 4} required steps completed
-              </Text>
+                <Text
+                  style={[
+                    styles.progressPillText,
+                    isFaculty && styles.facultyProgressPillText,
+                  ]}
+                >
+                  {completedCount}/{isFaculty ? 3 : 4} required
+                </Text>
+              </View>
             </View>
           </View>
 
@@ -655,36 +668,54 @@ export default function OnboardingScreen() {
           </View>
           )}
 
-          {/* Action Buttons */}
-          <View style={styles.actionsContainer}>
-            <Pressable
-              style={({ pressed }) => [
-                styles.submitButton,
-                pressed && styles.submitButtonPressed,
-                (!isFormValid || isSubmitting) && styles.submitButtonDisabled,
-              ]}
-              onPress={handleSubmit}
-              disabled={!isFormValid || isSubmitting}
-            >
-              {isSubmitting ? (
-                <ActivityIndicator size="small" color="#0F172A" />
-              ) : (
-                <>
-                  <Text style={styles.submitButtonText}>Complete Setup</Text>
-                  <Ionicons name="arrow-forward" size={18} color="#0F172A" />
-                </>
-              )}
-            </Pressable>
-
-            <Pressable
-              style={styles.signOutButton}
-              onPress={() => signOut()}
-            >
-              <Ionicons name="log-out-outline" size={16} color="#94A3B8" />
-              <Text style={styles.signOutButtonText}>Sign Out & Switch Account</Text>
-            </Pressable>
-          </View>
+          {/* Sticky Action Footer */}
         </ScrollView>
+        <View style={styles.stickyFooter}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.submitButton,
+              isFaculty && styles.facultySubmitButton,
+              pressed && styles.submitButtonPressed,
+              (!isFormValid || isSubmitting) && styles.submitButtonDisabled,
+            ]}
+            onPress={handleSubmit}
+            disabled={!isFormValid || isSubmitting}
+          >
+            {isSubmitting ? (
+              <ActivityIndicator size="small" color={Colors.inkOnAccent} />
+            ) : (
+              <>
+                <Text
+                  style={[
+                    styles.submitButtonText,
+                    isFaculty && styles.facultySubmitButtonText,
+                  ]}
+                >
+                  Complete Setup
+                </Text>
+                <Ionicons
+                  name="arrow-forward"
+                  size={18}
+                  color={isFaculty ? Colors.textPrimary : Colors.inkOnAccent}
+                />
+              </>
+            )}
+          </Pressable>
+
+          <Pressable
+            style={styles.signOutButton}
+            onPress={() => signOut()}
+          >
+            <Ionicons
+              name="log-out-outline"
+              size={15}
+              color={Colors.textSecondary}
+            />
+            <Text style={styles.signOutButtonText}>
+              Sign Out & Switch Account
+            </Text>
+          </Pressable>
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -693,7 +724,7 @@ export default function OnboardingScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   keyboardContainer: {
     flex: 1,
@@ -701,50 +732,75 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 20,
     paddingTop: 16,
-    paddingBottom: 40,
+    paddingBottom: 24,
+    maxWidth: 560,
+    width: "100%",
+    alignSelf: "center",
   },
   header: {
     alignItems: "center",
     marginBottom: 20,
   },
   iconCircle: {
-    width: 60,
-    height: 60,
+    width: 62,
+    height: 62,
     borderRadius: 20,
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.primaryBorder,
     marginBottom: 12,
   },
   title: {
-    fontSize: 24,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    ...Typography.h1,
+    color: Colors.textPrimary,
     textAlign: "center",
   },
   subtitle: {
+    ...Typography.caption,
     fontSize: 13,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     textAlign: "center",
     marginTop: 4,
-    lineHeight: 18,
     paddingHorizontal: 8,
   },
+  headerChipsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 12,
+    flexWrap: "wrap",
+    justifyContent: "center",
+  },
+  googleNameChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: Colors.emeraldSoft,
+    borderWidth: 1,
+    borderColor: Colors.emeraldBorder,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radii.pill,
+  },
+  googleNameChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: Colors.emerald,
+  },
   progressPill: {
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    backgroundColor: Colors.primarySoft,
     paddingHorizontal: 12,
     paddingVertical: 5,
-    borderRadius: 14,
-    marginTop: 12,
+    borderRadius: Radii.pill,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.2)",
+    borderColor: Colors.primaryBorder,
   },
   progressPillText: {
     fontSize: 11,
     fontWeight: "600",
-    color: "#38BDF8",
+    color: Colors.primary,
   },
   errorBanner: {
     flexDirection: "row",
@@ -962,32 +1018,45 @@ const styles = StyleSheet.create({
     height: 80,
     textAlignVertical: "top",
   },
-  actionsContainer: {
-    marginTop: 28,
-    gap: 14,
+  stickyFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 14,
+    backgroundColor: Colors.bgElevated,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    gap: 10,
     alignItems: "center",
   },
   submitButton: {
     width: "100%",
+    maxWidth: 520,
     height: 52,
-    backgroundColor: "#38BDF8",
-    borderRadius: 14,
+    backgroundColor: Colors.primary,
+    borderRadius: Radii.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
+    ...CardElevation,
+  },
+  facultySubmitButton: {
+    backgroundColor: Colors.faculty,
   },
   submitButtonPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.92,
+    transform: [{ scale: 0.985 }],
   },
   submitButtonDisabled: {
-    opacity: 0.5,
+    opacity: 0.45,
   },
   submitButtonText: {
     fontSize: 16,
-    fontWeight: "600",
-    color: "#0F172A",
+    fontWeight: "700",
+    color: Colors.inkOnAccent,
+  },
+  facultySubmitButtonText: {
+    color: Colors.textPrimary,
   },
   facultyIconCircle: {
     backgroundColor: "rgba(168, 85, 247, 0.12)",

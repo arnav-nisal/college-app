@@ -4,6 +4,7 @@ import {
   Alert,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -18,6 +19,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
+import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -35,7 +37,6 @@ export default function LoginScreen() {
           showPlayServicesUpdateDialog: true,
         });
 
-        // Ensure clean sign-in prompt
         try {
           await GoogleSignin.signOut();
         } catch {
@@ -53,7 +54,6 @@ export default function LoginScreen() {
 
         await signInWithGoogle("student", idToken);
       } else {
-        // Web fallback instructions or mock trigger
         setErrorMessage(
           "Native Google Sign-In is configured for mobile devices. Use Expo Dev Client on iOS/Android to authenticate with Google."
         );
@@ -61,7 +61,6 @@ export default function LoginScreen() {
     } catch (err: unknown) {
       if (isErrorWithCode(err)) {
         if (err.code === statusCodes.SIGN_IN_CANCELLED) {
-          // User cancelled sign in dialog, do nothing
           return;
         }
         if (err.code === statusCodes.IN_PROGRESS) {
@@ -107,29 +106,41 @@ export default function LoginScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Top Navigation */}
         <View style={styles.topNavRow}>
           <Pressable
-            style={styles.backButton}
+            style={({ pressed }) => [
+              styles.backButton,
+              pressed && styles.pressed,
+            ]}
             onPress={() => router.replace("/role-select")}
             hitSlop={8}
           >
-            <Ionicons name="arrow-back" size={20} color="#F1F5F9" />
+            <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
           </Pressable>
           <Text style={styles.topNavTitle}>Student Portal</Text>
-          <View style={{ width: 36 }} />
+          <View style={{ width: 38 }} />
         </View>
 
         {/* Top Header & Emblem */}
         <View style={styles.header}>
           <View style={styles.emblemContainer}>
-            <Ionicons name="school" size={40} color="#38BDF8" />
+            <Ionicons name="school" size={38} color={Colors.primary} />
           </View>
           <Text style={styles.universityName}>Student Sign-In</Text>
-          <Text style={styles.tagline}>DES Pune University • prn@despu.edu.in</Text>
+          <Text style={styles.tagline}>
+            DES Pune University • PRN@despu.edu.in
+          </Text>
           <View style={styles.domainPill}>
-            <Ionicons name="shield-checkmark" size={14} color="#0284C7" />
+            <Ionicons
+              name="shield-checkmark"
+              size={14}
+              color={Colors.primary}
+            />
             <Text style={styles.domainPillText}>PRN-Verified Login</Text>
           </View>
         </View>
@@ -137,14 +148,14 @@ export default function LoginScreen() {
         {/* Dismissible Error Banner */}
         {errorMessage && (
           <View style={styles.errorBanner}>
-            <Ionicons name="alert-circle" size={20} color="#EF4444" />
+            <Ionicons name="alert-circle" size={20} color={Colors.danger} />
             <Text style={styles.errorText}>{errorMessage}</Text>
             <Pressable
               onPress={() => setErrorMessage(null)}
               hitSlop={10}
               style={styles.closeErrorButton}
             >
-              <Ionicons name="close" size={18} color="#94A3B8" />
+              <Ionicons name="close" size={18} color={Colors.textSecondary} />
             </Pressable>
           </View>
         )}
@@ -153,7 +164,11 @@ export default function LoginScreen() {
         <View style={styles.highlightsContainer}>
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
-              <Ionicons name="notifications" size={18} color="#38BDF8" />
+              <Ionicons
+                name="notifications"
+                size={18}
+                color={Colors.primary}
+              />
             </View>
             <View style={styles.highlightTextContainer}>
               <Text style={styles.highlightTitle}>Official Circulars</Text>
@@ -163,26 +178,32 @@ export default function LoginScreen() {
             </View>
           </View>
 
+          <View style={styles.divider} />
+
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
-              <Ionicons name="id-card" size={18} color="#38BDF8" />
+              <Ionicons name="id-card" size={18} color={Colors.primary} />
             </View>
             <View style={styles.highlightTextContainer}>
               <Text style={styles.highlightTitle}>Digital Campus Pass</Text>
               <Text style={styles.highlightSubtitle}>
-                Verified student & staff profile with PRN sync
+                Verified student profile with automatic PRN sync
               </Text>
             </View>
           </View>
 
+          <View style={styles.divider} />
+
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
-              <Ionicons name="chatbubbles" size={18} color="#38BDF8" />
+              <Ionicons name="chatbubbles" size={18} color={Colors.primary} />
             </View>
             <View style={styles.highlightTextContainer}>
-              <Text style={styles.highlightTitle}>Secure Direct Messaging</Text>
+              <Text style={styles.highlightTitle}>
+                Encrypted Direct Messaging
+              </Text>
               <Text style={styles.highlightSubtitle}>
-                Encrypted communication with faculty office-hour controls
+                Protected communication with peers and faculty
               </Text>
             </View>
           </View>
@@ -200,10 +221,14 @@ export default function LoginScreen() {
             disabled={isSubmitting}
           >
             {isSubmitting ? (
-              <ActivityIndicator size="small" color="#0F172A" />
+              <ActivityIndicator size="small" color={Colors.inkOnAccent} />
             ) : (
               <>
-                <Ionicons name="logo-google" size={20} color="#0F172A" />
+                <Ionicons
+                  name="logo-google"
+                  size={20}
+                  color={Colors.inkOnAccent}
+                />
                 <Text style={styles.googleButtonText}>
                   Continue with Google
                 </Text>
@@ -214,10 +239,10 @@ export default function LoginScreen() {
           <Text style={styles.disclaimerText}>
             Sign in using your institutional{" "}
             <Text style={styles.boldText}>@despu.edu.in</Text> credentials.
-            Personal Gmail accounts will be automatically rejected.
+            Personal Gmail and faculty accounts are routed separately.
           </Text>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -225,14 +250,18 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   container: {
-    flex: 1,
-    paddingHorizontal: 24,
+    flexGrow: 1,
+    paddingHorizontal: 22,
     justifyContent: "space-between",
     paddingBottom: 24,
     paddingTop: 12,
+    maxWidth: 520,
+    width: "100%",
+    alignSelf: "center",
+    gap: 18,
   },
   topNavRow: {
     flexDirection: "row",
@@ -240,79 +269,81 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#111827",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
+  },
+  pressed: {
+    opacity: 0.8,
+    transform: [{ scale: 0.97 }],
   },
   topNavTitle: {
     fontSize: 15,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   header: {
     alignItems: "center",
-    marginTop: 8,
+    marginTop: 4,
   },
   emblemContainer: {
-    width: 80,
-    height: 80,
+    width: 78,
+    height: 78,
     borderRadius: 24,
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 16,
+    marginBottom: 14,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.primaryBorder,
   },
   universityName: {
+    ...Typography.h1,
     fontSize: 26,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
     textAlign: "center",
-    letterSpacing: -0.5,
   },
   tagline: {
-    fontSize: 14,
-    color: "#94A3B8",
+    fontSize: 13,
+    color: Colors.textSecondary,
     marginTop: 4,
     fontWeight: "500",
   },
   domainPill: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(2, 132, 199, 0.15)",
+    backgroundColor: Colors.primarySoft,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 20,
-    marginTop: 14,
+    borderRadius: Radii.pill,
+    marginTop: 12,
     gap: 6,
     borderWidth: 1,
-    borderColor: "rgba(2, 132, 199, 0.3)",
+    borderColor: Colors.primaryBorder,
   },
   domainPillText: {
-    color: "#38BDF8",
+    color: Colors.primary,
     fontSize: 12,
     fontWeight: "600",
   },
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    backgroundColor: Colors.dangerSoft,
     borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.3)",
+    borderColor: Colors.dangerBorder,
     padding: 12,
-    borderRadius: 12,
-    marginTop: 12,
+    borderRadius: Radii.md,
     gap: 10,
   },
   errorText: {
     flex: 1,
-    color: "#FCA5A5",
+    color: Colors.dangerLight,
     fontSize: 13,
     lineHeight: 18,
     fontWeight: "500",
@@ -321,12 +352,17 @@ const styles = StyleSheet.create({
     padding: 4,
   },
   highlightsContainer: {
-    backgroundColor: "#111827",
-    borderRadius: 20,
-    padding: 20,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
+    padding: 18,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    gap: 18,
+    borderColor: Colors.border,
+    gap: 14,
+    ...CardElevation,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: Colors.borderSubtle,
   },
   highlightRow: {
     flexDirection: "row",
@@ -334,28 +370,27 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   highlightIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    width: 40,
+    height: 40,
+    borderRadius: Radii.md,
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.2)",
+    borderColor: Colors.primaryBorder,
   },
   highlightTextContainer: {
     flex: 1,
   },
   highlightTitle: {
     fontSize: 15,
-    fontWeight: "600",
-    color: "#F1F5F9",
+    fontWeight: "700",
+    color: Colors.textPrimary,
   },
   highlightSubtitle: {
-    fontSize: 12,
-    color: "#94A3B8",
+    ...Typography.caption,
+    color: Colors.textSecondary,
     marginTop: 2,
-    lineHeight: 16,
   },
   actionSection: {
     alignItems: "center",
@@ -363,40 +398,36 @@ const styles = StyleSheet.create({
   },
   googleButton: {
     width: "100%",
-    height: 52,
-    backgroundColor: "#F8FAFC",
-    borderRadius: 14,
+    height: 54,
+    backgroundColor: Colors.textPrimary,
+    borderRadius: Radii.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 10,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
-    elevation: 3,
+    ...CardElevation,
   },
   googleButtonPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.92,
+    transform: [{ scale: 0.985 }],
   },
   googleButtonDisabled: {
-    opacity: 0.7,
+    opacity: 0.65,
   },
   googleButtonText: {
-    color: "#0F172A",
+    color: Colors.inkOnAccent,
     fontSize: 16,
-    fontWeight: "600",
+    fontWeight: "700",
   },
   disclaimerText: {
-    color: "#64748B",
+    color: Colors.textMuted,
     fontSize: 12,
     textAlign: "center",
     lineHeight: 18,
     paddingHorizontal: 8,
   },
   boldText: {
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     fontWeight: "600",
   },
 });

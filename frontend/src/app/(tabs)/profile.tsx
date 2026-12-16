@@ -15,8 +15,10 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
+import { CardElevation, Colors, Radii } from "../../constants/theme";
 import { ApiError, testPushNotification } from "../../services/api";
 import {
   getPushDiagnostics,
@@ -31,6 +33,7 @@ import {
 } from "../../constants/academics";
 
 export default function ProfileScreen() {
+  const router = useRouter();
   const { user, updateProfile, signOut } = useAuth();
   const isFaculty = user?.account_type === "faculty";
   const fp = user?.faculty_profile;
@@ -640,6 +643,42 @@ export default function ProfileScreen() {
               )}
             </Pressable>
           </View>
+
+          {(user?.access_level === 100 || user?.role === "super_admin") && (
+            <>
+              <View style={styles.divider} />
+              <Pressable
+                style={({ pressed }) => [
+                  styles.preferenceRow,
+                  pressed && { opacity: 0.8 },
+                ]}
+                onPress={() => router.push("/moderation-reports")}
+              >
+                <View style={styles.preferenceLeft}>
+                  <View style={[styles.prefIconBox, styles.prefIconBoxRose]}>
+                    <Ionicons
+                      name="shield-half-outline"
+                      size={18}
+                      color={Colors.rose}
+                    />
+                  </View>
+                  <View style={styles.prefTextGroup}>
+                    <Text style={styles.preferenceTitle}>
+                      Moderation Reports
+                    </Text>
+                    <Text style={styles.preferenceSubtitle}>
+                      Review cryptographically verified message disclosures
+                    </Text>
+                  </View>
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={Colors.textMuted}
+                />
+              </Pressable>
+            </>
+          )}
         </View>
 
         {/* Sign Out */}
@@ -914,7 +953,7 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   scrollContent: {
     padding: 18,
@@ -991,14 +1030,15 @@ const styles = StyleSheet.create({
     color: "#10B981",
   },
   identityCard: {
-    backgroundColor: "#111827",
-    borderRadius: 20,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
     padding: 18,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
+    ...CardElevation,
   },
   facultyIdentityCard: {
-    borderColor: "rgba(168, 85, 247, 0.35)",
+    borderColor: Colors.goldBorder,
   },
   facultyCardHeader: {
     flexDirection: "row",
@@ -1007,18 +1047,18 @@ const styles = StyleSheet.create({
     marginBottom: 14,
     paddingBottom: 10,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.borderSubtle,
   },
   facultyCardHeaderText: {
     fontSize: 11,
-    fontWeight: "700",
-    color: "#C084FC",
-    letterSpacing: 0.8,
+    fontWeight: "800",
+    color: Colors.goldLight,
+    letterSpacing: 0.9,
   },
   facultyCategoryBadge: {
-    backgroundColor: "rgba(168, 85, 247, 0.14)",
+    backgroundColor: Colors.goldSoft,
     borderWidth: 1,
-    borderColor: "rgba(168, 85, 247, 0.3)",
+    borderColor: Colors.goldBorder,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
@@ -1026,7 +1066,7 @@ const styles = StyleSheet.create({
   facultyCategoryBadgeText: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#C084FC",
+    color: Colors.goldLight,
   },
   superAdminControlsBadge: {
     flexDirection: "row",
@@ -1202,7 +1242,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   prefIconBoxGreen: {
-    backgroundColor: "rgba(16, 185, 129, 0.1)",
+    backgroundColor: Colors.emeraldSoft,
+  },
+  prefIconBoxRose: {
+    backgroundColor: Colors.roseSoft,
   },
   prefTextGroup: {
     flex: 1,

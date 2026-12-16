@@ -1,16 +1,13 @@
 import React from "react";
-import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
+import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function ExamsScreen() {
   const { user } = useAuth();
+  const isFaculty = user?.account_type === "faculty";
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -18,46 +15,69 @@ export default function ExamsScreen() {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Examinations</Text>
         <Text style={styles.headerSubtitle}>
-          Winter 2026 Academic Session • Examination Cell
+          Academic Session 2026–27 • Examination Cell
         </Text>
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.emptyContainer}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.emptyIconCircle}>
-          <Ionicons name="calendar-outline" size={36} color="#38BDF8" />
+        {/* Identity Verification Strip */}
+        <View style={styles.identityStrip}>
+          <View style={styles.stripRow}>
+            <Text style={styles.stripLabel}>
+              {isFaculty ? "Verified Faculty" : "Registered Candidate"}
+            </Text>
+            <Text style={styles.stripValue}>{user?.full_name}</Text>
+          </View>
+          <View style={styles.stripRow}>
+            <Text style={styles.stripLabel}>
+              {isFaculty ? "Employee ID" : "Verified PRN"}
+            </Text>
+            <Text style={styles.stripValue}>
+              {user?.faculty_profile?.employee_id ||
+                user?.college_id ||
+                "Pending"}
+            </Text>
+          </View>
         </View>
 
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>COMING SOON</Text>
-        </View>
-
-        <Text style={styles.emptyTitle}>Exams & Hall Tickets</Text>
-        <Text style={styles.emptySubtitle}>
-          Examination timetables, digital hall tickets, seating arrangements, and verified scorecards will be published here.
-        </Text>
-
-        {/* User Identity Verification Strip */}
-        {user?.college_id && (
-          <View style={styles.studentStrip}>
-            <View style={styles.stripRow}>
-              <Text style={styles.stripLabel}>Registered Candidate</Text>
-              <Text style={styles.stripValue}>{user.full_name}</Text>
+        <View style={styles.moduleCard}>
+          <View style={styles.moduleHeader}>
+            <View style={styles.iconCircle}>
+              <Ionicons
+                name="calendar-outline"
+                size={28}
+                color={Colors.primary}
+              />
             </View>
-            <View style={styles.stripRow}>
-              <Text style={styles.stripLabel}>Verified PRN</Text>
-              <Text style={styles.stripValue}>{user.college_id}</Text>
+            <View style={styles.badge}>
+              <Text style={styles.badgeText}>UPCOMING MODULE</Text>
             </View>
           </View>
-        )}
 
-        <View style={styles.infoCard}>
-          <Ionicons name="information-circle-outline" size={18} color="#38BDF8" />
-          <Text style={styles.infoText}>
-            Digital hall tickets will activate 7 days prior to university commencement dates.
+          <Text style={styles.moduleTitle}>
+            {isFaculty
+              ? "Invigilation & Assessment Portal"
+              : "Exams & Digital Hall Tickets"}
           </Text>
+          <Text style={styles.moduleSubtitle}>
+            {isFaculty
+              ? "Invigilation duty rosters, seating charts, and internal assessment submission workflows will be available here."
+              : "Examination timetables, digital hall tickets, room seating arrangements, and verified grade cards will be published here."}
+          </Text>
+
+          <View style={styles.infoRow}>
+            <Ionicons
+              name="information-circle-outline"
+              size={16}
+              color={Colors.primary}
+            />
+            <Text style={styles.infoText}>
+              Digital hall tickets activate 7 days prior to exam commencement.
+            </Text>
+          </View>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -67,80 +87,38 @@ export default function ExamsScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   header: {
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 12,
+    backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.border,
   },
   headerTitle: {
     fontSize: 22,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   headerSubtitle: {
     fontSize: 12,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     marginTop: 2,
   },
-  emptyContainer: {
-    flexGrow: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 28,
-    paddingBottom: 40,
+  scrollContent: {
+    padding: 18,
+    gap: 14,
   },
-  emptyIconCircle: {
-    width: 76,
-    height: 76,
-    borderRadius: 26,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+  identityStrip: {
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 16,
-  },
-  badge: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginBottom: 12,
-  },
-  badgeText: {
-    color: "#38BDF8",
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-  },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    textAlign: "center",
-    marginBottom: 8,
-  },
-  emptySubtitle: {
-    fontSize: 13,
-    color: "#94A3B8",
-    textAlign: "center",
-    lineHeight: 19,
-    marginBottom: 20,
-  },
-  studentStrip: {
-    width: "100%",
-    maxWidth: 340,
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 14,
+    borderColor: Colors.border,
+    borderRadius: Radii.lg,
     padding: 14,
     gap: 8,
-    marginBottom: 14,
+    ...CardElevation,
   },
   stripRow: {
     flexDirection: "row",
@@ -148,31 +126,74 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   stripLabel: {
-    fontSize: 11,
-    color: "#64748B",
+    fontSize: 12,
+    color: Colors.textMuted,
     fontWeight: "500",
   },
   stripValue: {
-    fontSize: 12,
-    color: "#F1F5F9",
+    fontSize: 13,
+    color: Colors.textPrimary,
     fontWeight: "600",
   },
-  infoCard: {
+  moduleCard: {
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.xl,
+    padding: 20,
+    gap: 12,
+    ...CardElevation,
+  },
+  moduleHeader: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#111827",
+    justifyContent: "space-between",
+  },
+  iconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    backgroundColor: Colors.primarySoft,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
-    maxWidth: 340,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  badge: {
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  badgeText: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.8,
+  },
+  moduleTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: Colors.textPrimary,
+  },
+  moduleSubtitle: {
+    ...Typography.body,
+    fontSize: 13,
+    color: Colors.textSecondary,
+  },
+  infoRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
   },
   infoText: {
     flex: 1,
     fontSize: 12,
-    color: "#64748B",
-    lineHeight: 16,
+    color: Colors.textSecondary,
   },
 });

@@ -1,75 +1,95 @@
 import React from "react";
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
+
+const VALUE_HIGHLIGHTS = [
+  {
+    icon: "lock-closed-outline" as const,
+    accent: Colors.emerald,
+    softBg: Colors.emeraldSoft,
+    border: Colors.emeraldBorder,
+    title: "Encrypted Direct Messages",
+    subtitle:
+      "End-to-end encrypted peer & faculty conversations with tamper-proof reporting.",
+  },
+  {
+    icon: "megaphone-outline" as const,
+    accent: Colors.gold,
+    softBg: Colors.goldSoft,
+    border: Colors.goldBorder,
+    title: "Official Campus Broadcasts",
+    subtitle:
+      "Departmental circulars, academic announcements, and instant push alerts.",
+  },
+  {
+    icon: "shield-checkmark-outline" as const,
+    accent: Colors.primary,
+    softBg: Colors.primarySoft,
+    border: Colors.primaryBorder,
+    title: "Verified Campus Directory",
+    subtitle:
+      "Exclusive @despu.edu.in digital ID cards for students, faculty, and leadership.",
+  },
+];
 
 export default function WelcomeScreen() {
   const router = useRouter();
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.container}>
-        {/* Top Branding Section */}
-        <View style={styles.topSection}>
-          <View style={styles.emblemContainer}>
-            <Ionicons name="school" size={44} color="#38BDF8" />
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Hero Wordmark & Emblem */}
+        <View style={styles.heroSection}>
+          <View style={styles.emblemOuter}>
+            <View style={styles.emblemInner}>
+              <Ionicons name="school" size={42} color={Colors.primary} />
+            </View>
           </View>
+
           <View style={styles.domainPill}>
-            <Ionicons name="shield-checkmark" size={14} color="#0284C7" />
-            <Text style={styles.domainPillText}>@despu.edu.in Verified</Text>
+            <Ionicons name="shield-checkmark" size={13} color={Colors.primary} />
+            <Text style={styles.domainPillText}>
+              DES Pune University • @despu.edu.in
+            </Text>
           </View>
+
           <Text style={styles.title}>DESPU Connect</Text>
           <Text style={styles.subtitle}>
-            The official unified campus network for DES Pune University students, faculty, and academic cells.
+            The official unified campus platform for students, faculty, HODs,
+            and university leadership.
           </Text>
         </View>
 
-        {/* Feature Cards */}
-        <View style={styles.featuresContainer}>
-          <View style={styles.featureRow}>
-            <View style={styles.featureIconBox}>
-              <Ionicons name="notifications-outline" size={20} color="#38BDF8" />
-            </View>
-            <View style={styles.featureTextGroup}>
-              <Text style={styles.featureTitle}>Instant Circulars & Notices</Text>
-              <Text style={styles.featureSubtitle}>
-                Departmental broadcasts, exam circulars, and university news.
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.featureRow}>
-            <View style={styles.featureIconBox}>
-              <Ionicons name="id-card-outline" size={20} color="#38BDF8" />
-            </View>
-            <View style={styles.featureTextGroup}>
-              <Text style={styles.featureTitle}>Digital Student Identity</Text>
-              <Text style={styles.featureSubtitle}>
-                Auto-extracted PRN profile, dynamic timetables & hall tickets.
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.featureRow}>
-            <View style={styles.featureIconBox}>
-              <Ionicons name="chatbubbles-outline" size={20} color="#38BDF8" />
-            </View>
-            <View style={styles.featureTextGroup}>
-              <Text style={styles.featureTitle}>Campus Messaging</Text>
-              <Text style={styles.featureSubtitle}>
-                Protected peer discussions and faculty office-hour communications.
-              </Text>
-            </View>
-          </View>
+        {/* Value Highlights Card */}
+        <View style={styles.featuresCard}>
+          {VALUE_HIGHLIGHTS.map((item, idx) => (
+            <React.Fragment key={item.title}>
+              {idx > 0 && <View style={styles.divider} />}
+              <View style={styles.featureRow}>
+                <View
+                  style={[
+                    styles.featureIconBox,
+                    { backgroundColor: item.softBg, borderColor: item.border },
+                  ]}
+                >
+                  <Ionicons name={item.icon} size={20} color={item.accent} />
+                </View>
+                <View style={styles.featureTextGroup}>
+                  <Text style={styles.featureTitle}>{item.title}</Text>
+                  <Text style={styles.featureSubtitle}>{item.subtitle}</Text>
+                </View>
+              </View>
+            </React.Fragment>
+          ))}
         </View>
 
-        {/* Action Button */}
+        {/* Primary CTA */}
         <View style={styles.actionSection}>
           <Pressable
             style={({ pressed }) => [
@@ -79,13 +99,17 @@ export default function WelcomeScreen() {
             onPress={() => router.push("/role-select")}
           >
             <Text style={styles.primaryButtonText}>Get Started</Text>
-            <Ionicons name="arrow-forward" size={18} color="#0F172A" />
+            <Ionicons
+              name="arrow-forward"
+              size={18}
+              color={Colors.inkOnAccent}
+            />
           </Pressable>
           <Text style={styles.footerNote}>
             Deccan Education Society Pune • Academic Year 2026–27
           </Text>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -93,69 +117,85 @@ export default function WelcomeScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
-  container: {
-    flex: 1,
-    paddingHorizontal: 24,
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: 22,
     paddingTop: 20,
-    paddingBottom: 24,
+    paddingBottom: 28,
     justifyContent: "space-between",
+    maxWidth: 520,
+    width: "100%",
+    alignSelf: "center",
+    gap: 24,
   },
-  topSection: {
+  heroSection: {
     alignItems: "center",
-    marginTop: 20,
+    marginTop: 12,
   },
-  emblemContainer: {
-    width: 88,
-    height: 88,
-    borderRadius: 28,
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+  emblemOuter: {
+    width: 96,
+    height: 96,
+    borderRadius: 30,
+    backgroundColor: "rgba(56, 189, 248, 0.08)",
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 16,
+    marginBottom: 18,
+  },
+  emblemInner: {
+    width: 74,
+    height: 74,
+    borderRadius: 22,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
   },
   domainPill: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(2, 132, 199, 0.15)",
+    backgroundColor: Colors.primarySoft,
     paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 16,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
     marginBottom: 14,
     gap: 6,
     borderWidth: 1,
-    borderColor: "rgba(2, 132, 199, 0.3)",
+    borderColor: Colors.primaryBorder,
   },
   domainPillText: {
-    color: "#38BDF8",
+    color: Colors.primary,
     fontSize: 12,
     fontWeight: "600",
   },
   title: {
-    fontSize: 32,
-    fontWeight: "800",
-    color: "#F8FAFC",
+    ...Typography.hero,
+    color: Colors.textPrimary,
     textAlign: "center",
-    letterSpacing: -0.5,
   },
   subtitle: {
-    fontSize: 14,
-    color: "#94A3B8",
+    ...Typography.body,
+    color: Colors.textSecondary,
     textAlign: "center",
     marginTop: 10,
-    lineHeight: 20,
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
   },
-  featuresContainer: {
-    backgroundColor: "#111827",
-    borderRadius: 20,
-    padding: 20,
+  featuresCard: {
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
+    padding: 18,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    gap: 18,
+    borderColor: Colors.border,
+    gap: 14,
+    ...CardElevation,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: Colors.borderSubtle,
   },
   featureRow: {
     flexDirection: "row",
@@ -163,14 +203,12 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   featureIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    width: 42,
+    height: 42,
+    borderRadius: Radii.md,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.2)",
     marginTop: 2,
   },
   featureTextGroup: {
@@ -178,14 +216,13 @@ const styles = StyleSheet.create({
   },
   featureTitle: {
     fontSize: 15,
-    fontWeight: "600",
-    color: "#F1F5F9",
+    fontWeight: "700",
+    color: Colors.textPrimary,
   },
   featureSubtitle: {
-    fontSize: 12,
-    color: "#94A3B8",
+    ...Typography.caption,
+    color: Colors.textSecondary,
     marginTop: 2,
-    lineHeight: 16,
   },
   actionSection: {
     alignItems: "center",
@@ -193,25 +230,26 @@ const styles = StyleSheet.create({
   },
   primaryButton: {
     width: "100%",
-    height: 52,
-    backgroundColor: "#38BDF8",
-    borderRadius: 14,
+    height: 54,
+    backgroundColor: Colors.primary,
+    borderRadius: Radii.md,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
+    ...CardElevation,
   },
   primaryButtonPressed: {
-    opacity: 0.9,
-    transform: [{ scale: 0.99 }],
+    opacity: 0.92,
+    transform: [{ scale: 0.985 }],
   },
   primaryButtonText: {
-    color: "#0F172A",
+    color: Colors.inkOnAccent,
     fontSize: 16,
     fontWeight: "700",
   },
   footerNote: {
-    color: "#64748B",
+    color: Colors.textMuted,
     fontSize: 11,
     fontWeight: "500",
   },

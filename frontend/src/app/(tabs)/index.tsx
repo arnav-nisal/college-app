@@ -1,59 +1,149 @@
 import React from "react";
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
+import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function HomeScreen() {
+  const router = useRouter();
   const { user } = useAuth();
 
-  const firstName = user?.full_name?.split(" ")[0] || "Student";
-  const academicInfo = [user?.program || user?.department, user?.academic_year]
-    .filter(Boolean)
-    .join(" • ") || "DES Pune University";
+  const isFaculty = user?.account_type === "faculty";
+  const firstName = user?.full_name?.split(" ")[0] || "Member";
+  const subtitleText = isFaculty
+    ? [
+        user?.faculty_profile?.designation || "Faculty & Staff",
+        user?.faculty_profile?.department || user?.department,
+      ]
+        .filter(Boolean)
+        .join(" • ")
+    : [user?.program || user?.department, user?.academic_year]
+        .filter(Boolean)
+        .join(" • ") || "DES Pune University";
 
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Top App Bar */}
       <View style={styles.topBar}>
         <View style={styles.branding}>
-          <Ionicons name="school" size={24} color="#38BDF8" />
-          <Text style={styles.brandTitle}>DESPU Campus</Text>
+          <View style={styles.brandIcon}>
+            <Ionicons name="school" size={18} color={Colors.primary} />
+          </View>
+          <Text style={styles.brandTitle}>DESPU Connect</Text>
         </View>
-        <View style={styles.topBarActions}>
-          <Pressable style={styles.iconButton} hitSlop={8}>
-            <Ionicons name="notifications-outline" size={22} color="#F1F5F9" />
-          </Pressable>
-        </View>
+        <Pressable
+          style={({ pressed }) => [styles.idChip, pressed && styles.pressed]}
+          onPress={() => router.push("/(tabs)/profile")}
+        >
+          <Ionicons
+            name="id-card-outline"
+            size={15}
+            color={isFaculty ? Colors.goldLight : Colors.primary}
+          />
+          <Text
+            style={[
+              styles.idChipText,
+              isFaculty && { color: Colors.goldLight },
+            ]}
+          >
+            {isFaculty ? "Faculty ID" : "Campus ID"}
+          </Text>
+        </Pressable>
       </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Welcome Greeting */}
+        {/* Welcome Hero Card */}
         <View style={styles.greetingCard}>
+          <Text style={styles.greetingOverline}>
+            {isFaculty ? "FACULTY & STAFF WORKSPACE" : "STUDENT WORKSPACE"}
+          </Text>
           <Text style={styles.greetingText}>
             Welcome back,{" "}
             <Text style={styles.userNameHighlight}>{firstName}</Text>
           </Text>
-          <Text style={styles.greetingSubtext}>{academicInfo}</Text>
+          <Text style={styles.greetingSubtext}>{subtitleText}</Text>
         </View>
 
-        {/* Clean Empty Feed State */}
-        <View style={styles.emptyContainer}>
-          <View style={styles.emptyIconCircle}>
-            <Ionicons name="newspaper-outline" size={36} color="#38BDF8" />
+        {/* Quick Actions */}
+        <View style={styles.quickGrid}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.quickTile,
+              pressed && styles.pressed,
+            ]}
+            onPress={() => router.push("/(tabs)/messages")}
+          >
+            <View
+              style={[
+                styles.quickIconBox,
+                {
+                  backgroundColor: Colors.primarySoft,
+                  borderColor: Colors.primaryBorder,
+                },
+              ]}
+            >
+              <Ionicons name="chatbubbles" size={22} color={Colors.primary} />
+            </View>
+            <Text style={styles.quickTitle}>Messages</Text>
+            <Text style={styles.quickSubtitle}>
+              Groups, broadcasts & E2EE DMs
+            </Text>
+          </Pressable>
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.quickTile,
+              pressed && styles.pressed,
+            ]}
+            onPress={() => router.push("/(tabs)/profile")}
+          >
+            <View
+              style={[
+                styles.quickIconBox,
+                {
+                  backgroundColor: isFaculty
+                    ? Colors.goldSoft
+                    : Colors.emeraldSoft,
+                  borderColor: isFaculty
+                    ? Colors.goldBorder
+                    : Colors.emeraldBorder,
+                },
+              ]}
+            >
+              <Ionicons
+                name="shield-checkmark"
+                size={22}
+                color={isFaculty ? Colors.goldLight : Colors.emerald}
+              />
+            </View>
+            <Text style={styles.quickTitle}>Digital ID</Text>
+            <Text style={styles.quickSubtitle}>
+              {isFaculty ? "Credentials & DM controls" : "PRN & academic card"}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Upcoming Campus Feed Preview */}
+        <View style={styles.moduleCard}>
+          <View style={styles.moduleHeader}>
+            <View style={styles.moduleBadge}>
+              <Text style={styles.moduleBadgeText}>UPCOMING MODULE</Text>
+            </View>
+            <Ionicons
+              name="newspaper-outline"
+              size={18}
+              color={Colors.primary}
+            />
           </View>
-          <Text style={styles.emptyTitle}>No Campus Posts Yet</Text>
-          <Text style={styles.emptySubtitle}>
-            Updates from your department, university clubs, and campus events will appear here.
+          <Text style={styles.moduleTitle}>Campus Activity Feed</Text>
+          <Text style={styles.moduleSubtitle}>
+            Department highlights, club events, research showcases, and
+            campus-wide photo updates will appear here in the next release.
           </Text>
         </View>
       </ScrollView>
@@ -64,7 +154,11 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
+  },
+  pressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.985 }],
   },
   topBar: {
     flexDirection: "row",
@@ -72,86 +166,149 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 18,
     paddingVertical: 12,
+    backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.border,
   },
   branding: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 10,
+  },
+  brandIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
   },
   brandTitle: {
     fontSize: 18,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
     letterSpacing: -0.3,
   },
-  topBarActions: {
+  idChip: {
     flexDirection: "row",
     alignItems: "center",
-  },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#111827",
-    alignItems: "center",
-    justifyContent: "center",
+    gap: 5,
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: Radii.pill,
+  },
+  idChipText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: Colors.primary,
   },
   scrollContent: {
+    padding: 18,
     paddingBottom: 32,
-    flexGrow: 1,
+    gap: 16,
   },
   greetingCard: {
-    paddingHorizontal: 18,
-    paddingTop: 16,
-    paddingBottom: 12,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 4,
+    ...CardElevation,
+  },
+  greetingOverline: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: Colors.textMuted,
+    letterSpacing: 0.9,
   },
   greetingText: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    ...Typography.h1,
+    fontSize: 22,
+    color: Colors.textPrimary,
   },
   userNameHighlight: {
-    color: "#38BDF8",
+    color: Colors.primary,
   },
   greetingSubtext: {
-    fontSize: 12,
-    color: "#94A3B8",
+    ...Typography.caption,
+    color: Colors.textSecondary,
     marginTop: 2,
   },
-  emptyContainer: {
+  quickGrid: {
+    flexDirection: "row",
+    gap: 12,
+  },
+  quickTile: {
     flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 32,
-    paddingTop: 60,
-    paddingBottom: 40,
-  },
-  emptyIconCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 24,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    backgroundColor: Colors.card,
+    borderRadius: Radii.lg,
+    padding: 16,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.border,
+    gap: 8,
+    ...CardElevation,
+  },
+  quickIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: Radii.md,
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 16,
+    marginBottom: 2,
   },
-  emptyTitle: {
+  quickTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: Colors.textPrimary,
+  },
+  quickSubtitle: {
+    ...Typography.caption,
+    color: Colors.textSecondary,
+  },
+  moduleCard: {
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    gap: 8,
+    ...CardElevation,
+  },
+  moduleHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  moduleBadge: {
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  moduleBadgeText: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.7,
+  },
+  moduleTitle: {
     fontSize: 17,
     fontWeight: "700",
-    color: "#F8FAFC",
-    textAlign: "center",
-    marginBottom: 8,
+    color: Colors.textPrimary,
+    marginTop: 2,
   },
-  emptySubtitle: {
+  moduleSubtitle: {
+    ...Typography.body,
     fontSize: 13,
-    color: "#94A3B8",
-    textAlign: "center",
-    lineHeight: 19,
+    color: Colors.textSecondary,
   },
 });

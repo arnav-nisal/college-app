@@ -18,6 +18,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
+import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
   createGroupOrBroadcast,
@@ -122,14 +123,33 @@ const ConversationRow = React.memo(function ConversationRow({
 
       <View style={styles.convBody}>
         <View style={styles.convTopRow}>
-          <Text style={styles.convTitle} numberOfLines={1}>
+          <Text
+            style={[
+              styles.convTitle,
+              conv.unread_count > 0 && styles.convTitleUnread,
+            ]}
+            numberOfLines={1}
+          >
             {displayTitle}
           </Text>
-          <Text style={styles.convTime}>{timestamp}</Text>
+          <Text
+            style={[
+              styles.convTime,
+              conv.unread_count > 0 && styles.convTimeUnread,
+            ]}
+          >
+            {timestamp}
+          </Text>
         </View>
 
         <View style={styles.convBottomRow}>
-          <Text style={styles.convPreview} numberOfLines={1}>
+          <Text
+            style={[
+              styles.convPreview,
+              conv.unread_count > 0 && styles.convPreviewUnread,
+            ]}
+            numberOfLines={1}
+          >
             {getConversationPreview(conv)}
           </Text>
           {conv.unread_count > 0 && (
@@ -1161,13 +1181,14 @@ export default function MessagesScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.bg,
   },
   flexOne: {
     flex: 1,
   },
   pressed: {
-    opacity: 0.8,
+    opacity: 0.82,
+    transform: [{ scale: 0.99 }],
   },
   header: {
     flexDirection: "row",
@@ -1180,8 +1201,8 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontSize: 24,
     fontWeight: "700",
-    color: "#F8FAFC",
-    letterSpacing: -0.3,
+    color: Colors.textPrimary,
+    letterSpacing: -0.4,
   },
   headerTitleRow: {
     flexDirection: "row",
@@ -1241,21 +1262,21 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
   },
   segmentedWrapper: {
     flexDirection: "row",
-    backgroundColor: "#111827",
-    borderRadius: 14,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.md,
     padding: 4,
     marginHorizontal: 18,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     gap: 4,
   },
   segmentButton: {
@@ -1265,18 +1286,18 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     paddingVertical: 9,
-    borderRadius: 10,
+    borderRadius: Radii.sm,
   },
   segmentButtonActive: {
-    backgroundColor: "#38BDF8",
+    backgroundColor: Colors.primary,
   },
   segmentText: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   segmentTextActive: {
-    color: "#0A0F1D",
+    color: Colors.inkOnAccent,
     fontWeight: "700",
   },
   facultyToggleBar: {
@@ -1393,28 +1414,29 @@ const styles = StyleSheet.create({
   convCard: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 16,
+    borderColor: Colors.border,
+    borderRadius: Radii.lg,
     padding: 13,
     gap: 12,
+    ...CardElevation,
   },
   convIconBox: {
     width: 46,
     height: 46,
-    borderRadius: 14,
+    borderRadius: Radii.md,
     alignItems: "center",
     justifyContent: "center",
   },
   groupIconBox: {
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    backgroundColor: Colors.primarySoft,
   },
   broadcastIconBox: {
-    backgroundColor: "rgba(245, 158, 11, 0.12)",
+    backgroundColor: Colors.goldSoft,
   },
   dmIconBox: {
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    backgroundColor: Colors.emeraldSoft,
   },
   convBody: {
     flex: 1,
@@ -1430,11 +1452,18 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 15,
     fontWeight: "600",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
+  },
+  convTitleUnread: {
+    fontWeight: "800",
   },
   convTime: {
     fontSize: 11,
-    color: "#64748B",
+    color: Colors.textMuted,
+  },
+  convTimeUnread: {
+    color: Colors.primary,
+    fontWeight: "600",
   },
   convBottomRow: {
     flexDirection: "row",
@@ -1445,7 +1474,11 @@ const styles = StyleSheet.create({
   convPreview: {
     flex: 1,
     fontSize: 13,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
+  },
+  convPreviewUnread: {
+    color: Colors.textPrimary,
+    fontWeight: "500",
   },
   unreadBadge: {
     backgroundColor: "#38BDF8",
