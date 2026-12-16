@@ -1,4 +1,6 @@
+import re
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from uuid import UUID
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -8,12 +10,52 @@ from google.oauth2 import id_token
 import jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import get_db
 from app.models import User
 
 security = HTTPBearer(auto_error=False)
+
+
+def _parse_email_set(raw: str) -> set[str]:
+    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+
+
+def is_super_admin_email(email: str) -> bool:
+    return email.strip().lower() in _parse_email_set(settings.SUPER_ADMIN_EMAILS)
+
+
+def classify_despu_email(email: str) -> Literal["student", "faculty"]:
+    normalized = email.strip().lower()
+    if "@" not in normalized:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unrecognized DESPU email format. Students must use PRN@despu.edu.in and faculty must use fname.lname@despu.edu.in.",
+        )
+
+    local_part, domain = normalized.split("@", 1)
+    if domain != settings.ALLOWED_DOMAIN.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access restricted to verified @{settings.ALLOWED_DOMAIN} accounts",
+        )
+
+    super_admin_emails = _parse_email_set(settings.SUPER_ADMIN_EMAILS)
+    faculty_emails = _parse_email_set(settings.FACULTY_EMAILS)
+    if normalized in super_admin_emails or normalized in faculty_emails:
+        return "faculty"
+
+    if re.fullmatch(r"\d+", local_part):
+        return "student"
+    if re.fullmatch(r"[a-z]+\.[a-z]+", local_part):
+        return "faculty"
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Unrecognized DESPU email format. Students must use PRN@despu.edu.in and faculty must use fname.lname@despu.edu.in.",
+    )
 
 
 def verify_google_id_token(token: str) -> dict:
@@ -77,7 +119,11 @@ async def authenticate_jwt_token(token: str, db: AsyncSession) -> User | None:
     except (jwt.PyJWTError, ValueError):
         return None
 
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User)
+        .options(selectinload(User.faculty_profile))
+        .where(User.id == user_id)
+    )
     return result.scalar_one_or_none()
 
 

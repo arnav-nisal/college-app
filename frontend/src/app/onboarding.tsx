@@ -6,6 +6,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -14,6 +15,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
+import { FacultyCategory } from "../types/auth";
 import {
   SOET_DEPARTMENT,
   SOET_DIVISIONS,
@@ -22,17 +24,45 @@ import {
   SOET_YEARS,
 } from "../constants/academics";
 
+const FACULTY_CATEGORIES: { value: FacultyCategory; label: string }[] = [
+  { value: "teaching", label: "Teaching Staff" },
+  { value: "non_teaching", label: "Non-Teaching Staff" },
+  { value: "leadership", label: "Leadership" },
+];
+
+const REQUESTED_LEVELS: { value: number; label: string }[] = [
+  { value: 0, label: "0: Basic Staff" },
+  { value: 1, label: "1: Teaching Staff" },
+  { value: 2, label: "2: HOD" },
+  { value: 3, label: "3: Leadership" },
+];
+
 export default function OnboardingScreen() {
   const { user, updateProfile, signOut } = useAuth();
+  const isFaculty = user?.account_type === "faculty";
 
   const extractedPrn =
     user?.college_id || (user?.email ? user.email.split("@")[0] : "");
 
+  // Student fields
   const [program, setProgram] = useState<string>("");
   const [academicYear, setAcademicYear] = useState<string>("");
   const [semester, setSemester] = useState<string>("");
   const [division, setDivision] = useState<string>("");
   const [bio, setBio] = useState<string>("");
+
+  // Faculty fields
+  const [facultyCategory, setFacultyCategory] =
+    useState<FacultyCategory>("teaching");
+  const [designation, setDesignation] = useState<string>("");
+  const [school, setSchool] = useState<string>(SOET_DEPARTMENT);
+  const [department, setDepartment] = useState<string>("");
+  const [employeeId, setEmployeeId] = useState<string>("");
+  const [officeLocation, setOfficeLocation] = useState<string>("");
+  const [requestedLevel, setRequestedLevel] = useState<number>(1);
+  const [dmEnabled, setDmEnabled] = useState<boolean>(
+    user?.dm_enabled ?? true
+  );
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -46,17 +76,64 @@ export default function OnboardingScreen() {
     }
   };
 
-  const completedCount = [
-    Boolean(program),
-    Boolean(academicYear),
-    Boolean(semester),
-    Boolean(division),
-  ].filter(Boolean).length;
+  const completedCount = isFaculty
+    ? [
+        Boolean(facultyCategory),
+        Boolean(designation.trim()),
+        Boolean(department.trim()),
+      ].filter(Boolean).length
+    : [
+        Boolean(program),
+        Boolean(academicYear),
+        Boolean(semester),
+        Boolean(division),
+      ].filter(Boolean).length;
 
-  const isFormValid = Boolean(program && academicYear && semester && division);
+  const isFormValid = isFaculty
+    ? Boolean(facultyCategory && designation.trim() && department.trim())
+    : Boolean(program && academicYear && semester && division);
 
   const handleSubmit = async () => {
     setErrorMessage(null);
+
+    if (isFaculty) {
+      if (!designation.trim()) {
+        setErrorMessage("Please enter your designation.");
+        return;
+      }
+      if (!department.trim()) {
+        setErrorMessage("Please enter your department.");
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
+        await updateProfile({
+          faculty_category: facultyCategory,
+          designation: designation.trim(),
+          school: school.trim() || undefined,
+          department: department.trim(),
+          employee_id: employeeId.trim() || undefined,
+          office_location: officeLocation.trim() || undefined,
+          requested_level: requestedLevel,
+          bio: bio.trim() || undefined,
+          dm_enabled: dmEnabled,
+        });
+      } catch (err: unknown) {
+        if (err instanceof ApiError) {
+          setErrorMessage(err.message);
+          return;
+        }
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Failed to complete faculty onboarding. Please try again."
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (!program) {
       setErrorMessage("Please select your academic program.");
@@ -121,18 +198,41 @@ export default function OnboardingScreen() {
         >
           {/* Header */}
           <View style={styles.header}>
-            <View style={styles.iconCircle}>
-              <Ionicons name="sparkles" size={28} color="#38BDF8" />
+            <View
+              style={[
+                styles.iconCircle,
+                isFaculty && styles.facultyIconCircle,
+              ]}
+            >
+              <Ionicons
+                name={isFaculty ? "briefcase" : "sparkles"}
+                size={28}
+                color={isFaculty ? "#A855F7" : "#38BDF8"}
+              />
             </View>
-            <Text style={styles.title}>Student Academic Setup</Text>
+            <Text style={styles.title}>
+              {isFaculty ? "Faculty & Staff Setup" : "Student Academic Setup"}
+            </Text>
             <Text style={styles.subtitle}>
-              Verify your credentials and select your academic division for DES Pune University.
+              {isFaculty
+                ? "Complete your faculty profile and campus office details for DES Pune University."
+                : "Verify your credentials and select your academic division for DES Pune University."}
             </Text>
 
             {/* Completion Indicator */}
-            <View style={styles.progressPill}>
-              <Text style={styles.progressPillText}>
-                {completedCount} of 4 required steps completed
+            <View
+              style={[
+                styles.progressPill,
+                isFaculty && styles.facultyProgressPill,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.progressPillText,
+                  isFaculty && styles.facultyProgressPillText,
+                ]}
+              >
+                {completedCount} of {isFaculty ? 3 : 4} required steps completed
               </Text>
             </View>
           </View>
@@ -152,32 +252,237 @@ export default function OnboardingScreen() {
             </View>
           )}
 
-          {/* Verified PRN Card */}
-          <View style={styles.verifiedCard}>
-            <View style={styles.verifiedTopRow}>
-              <View style={styles.verifiedBadge}>
-                <Ionicons name="shield-checkmark" size={14} color="#10B981" />
-                <Text style={styles.verifiedBadgeText}>Verified PRN</Text>
+          {/* Verified Identity Card */}
+          {isFaculty ? (
+            <View style={styles.verifiedCard}>
+              <View style={styles.verifiedTopRow}>
+                <View style={styles.verifiedBadge}>
+                  <Ionicons name="shield-checkmark" size={14} color="#10B981" />
+                  <Text style={styles.verifiedBadgeText}>Verified Faculty</Text>
+                </View>
+                <Text style={styles.lockNotice}>Bound to @despu.edu.in</Text>
               </View>
-              <Text style={styles.lockNotice}>Bound to @despu.edu.in</Text>
-            </View>
 
-            <View style={styles.prnDisplayRow}>
-              <Ionicons name="id-card" size={26} color="#38BDF8" />
-              <View style={styles.prnTextGroup}>
-                <Text style={styles.prnLabel}>Permanent Registration Number</Text>
-                <Text style={styles.prnValue}>{extractedPrn || "Auto-Parsed PRN"}</Text>
+              <View style={styles.prnDisplayRow}>
+                <Ionicons name="person-circle" size={30} color="#A855F7" />
+                <View style={styles.prnTextGroup}>
+                  <Text style={styles.prnLabel}>Full Name (from Google)</Text>
+                  <Text style={styles.prnValue}>
+                    {user?.full_name || "Faculty Member"}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.studentMetaRow}>
+                <Text style={styles.studentMetaName}>Faculty & Staff</Text>
+                <Text style={styles.studentMetaEmail}> • {user?.email}</Text>
               </View>
             </View>
+          ) : (
+            <View style={styles.verifiedCard}>
+              <View style={styles.verifiedTopRow}>
+                <View style={styles.verifiedBadge}>
+                  <Ionicons name="shield-checkmark" size={14} color="#10B981" />
+                  <Text style={styles.verifiedBadgeText}>Verified PRN</Text>
+                </View>
+                <Text style={styles.lockNotice}>Bound to @despu.edu.in</Text>
+              </View>
 
-            <View style={styles.studentMetaRow}>
-              <Text style={styles.studentMetaName}>{user?.full_name}</Text>
-              <Text style={styles.studentMetaEmail}> • {user?.email}</Text>
+              <View style={styles.prnDisplayRow}>
+                <Ionicons name="id-card" size={26} color="#38BDF8" />
+                <View style={styles.prnTextGroup}>
+                  <Text style={styles.prnLabel}>
+                    Permanent Registration Number
+                  </Text>
+                  <Text style={styles.prnValue}>
+                    {extractedPrn || "Auto-Parsed PRN"}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.studentMetaRow}>
+                <Text style={styles.studentMetaName}>{user?.full_name}</Text>
+                <Text style={styles.studentMetaEmail}> • {user?.email}</Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Dynamic Selection Form */}
-          <View style={styles.form}>
+          {isFaculty ? (
+            <View style={styles.form}>
+              {/* Category */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Staff Category</Text>
+                  <Text style={styles.requiredStar}>*</Text>
+                </View>
+                <View style={styles.divisionRow}>
+                  {FACULTY_CATEGORIES.map((cat) => {
+                    const selected = facultyCategory === cat.value;
+                    return (
+                      <Pressable
+                        key={cat.value}
+                        style={[
+                          styles.divisionChip,
+                          selected && styles.facultyCardSelected,
+                        ]}
+                        onPress={() => setFacultyCategory(cat.value)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.facultyTextSelected,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {cat.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Designation */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Designation</Text>
+                  <Text style={styles.requiredStar}>*</Text>
+                </View>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. Assistant Professor, HOD, Dean, Lab Assistant"
+                  placeholderTextColor="#64748B"
+                  value={designation}
+                  onChangeText={setDesignation}
+                  maxLength={128}
+                />
+              </View>
+
+              {/* School */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>School</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. School of Engineering & Technology"
+                  placeholderTextColor="#64748B"
+                  value={school}
+                  onChangeText={setSchool}
+                  maxLength={128}
+                />
+              </View>
+
+              {/* Department */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Department</Text>
+                  <Text style={styles.requiredStar}>*</Text>
+                </View>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. Computer Science & Engineering"
+                  placeholderTextColor="#64748B"
+                  value={department}
+                  onChangeText={setDepartment}
+                  maxLength={128}
+                />
+              </View>
+
+              {/* Employee ID */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Employee ID</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. DESPU-FAC-042"
+                  placeholderTextColor="#64748B"
+                  value={employeeId}
+                  onChangeText={setEmployeeId}
+                  autoCapitalize="characters"
+                  maxLength={50}
+                />
+              </View>
+
+              {/* Office / Cabin Location */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Office / Cabin Location</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="e.g. SOET Block B, Room 304"
+                  placeholderTextColor="#64748B"
+                  value={officeLocation}
+                  onChangeText={setOfficeLocation}
+                  maxLength={128}
+                />
+              </View>
+
+              {/* Requested Access Level */}
+              <View style={styles.fieldGroup}>
+                <Text style={styles.fieldLabel}>Requested Access Level</Text>
+                <View style={styles.chipGrid}>
+                  {REQUESTED_LEVELS.map((lvl) => {
+                    const selected = requestedLevel === lvl.value;
+                    return (
+                      <Pressable
+                        key={lvl.value}
+                        style={[
+                          styles.gridChip,
+                          selected && styles.facultyCardSelected,
+                        ]}
+                        onPress={() => setRequestedLevel(lvl.value)}
+                      >
+                        <Text
+                          style={[
+                            styles.chipLabel,
+                            selected && styles.facultyTextSelected,
+                          ]}
+                        >
+                          {lvl.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Student DM Toggle */}
+              <View style={styles.toggleRow}>
+                <View style={styles.toggleTextGroup}>
+                  <Text style={styles.fieldLabel}>Allow Student DMs</Text>
+                  <Text style={styles.toggleSubtext}>
+                    Students can send you direct messages (you can change this anytime)
+                  </Text>
+                </View>
+                <Switch
+                  value={dmEnabled}
+                  onValueChange={setDmEnabled}
+                  trackColor={{
+                    false: "#1E293B",
+                    true: "rgba(168, 85, 247, 0.45)",
+                  }}
+                  thumbColor={dmEnabled ? "#A855F7" : "#64748B"}
+                />
+              </View>
+
+              {/* Bio Input (Optional) */}
+              <View style={styles.fieldGroup}>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Bio (Optional)</Text>
+                  <Text style={styles.charCount}>{bio.length}/280</Text>
+                </View>
+                <TextInput
+                  style={[styles.input, styles.multilineInput]}
+                  placeholder="Share your research interests or office hours..."
+                  placeholderTextColor="#64748B"
+                  value={bio}
+                  onChangeText={setBio}
+                  multiline
+                  numberOfLines={3}
+                  maxLength={280}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={styles.form}>
             {/* Academic Program */}
             <View style={styles.fieldGroup}>
               <View style={styles.labelRow}>
@@ -348,6 +653,7 @@ export default function OnboardingScreen() {
               />
             </View>
           </View>
+          )}
 
           {/* Action Buttons */}
           <View style={styles.actionsContainer}>
@@ -682,6 +988,45 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600",
     color: "#0F172A",
+  },
+  facultyIconCircle: {
+    backgroundColor: "rgba(168, 85, 247, 0.12)",
+    borderColor: "rgba(168, 85, 247, 0.25)",
+  },
+  facultyProgressPill: {
+    backgroundColor: "rgba(168, 85, 247, 0.1)",
+    borderColor: "rgba(168, 85, 247, 0.25)",
+  },
+  facultyProgressPillText: {
+    color: "#C084FC",
+  },
+  facultyCardSelected: {
+    backgroundColor: "rgba(168, 85, 247, 0.14)",
+    borderColor: "#A855F7",
+  },
+  facultyTextSelected: {
+    color: "#C084FC",
+    fontWeight: "600",
+  },
+  toggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  toggleTextGroup: {
+    flex: 1,
+  },
+  toggleSubtext: {
+    fontSize: 11,
+    color: "#64748B",
+    marginTop: 2,
   },
   signOutButton: {
     flexDirection: "row",

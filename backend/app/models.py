@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -16,7 +17,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
@@ -38,6 +39,12 @@ class User(Base):
     role: Mapped[str] = mapped_column(
         String, default="student", nullable=False
     )  # supports "student", "staff", "head", "super_admin"
+    account_type: Mapped[str] = mapped_column(
+        String, default="student", server_default="student", nullable=False
+    )  # "student" | "faculty"
+    access_level: Mapped[int] = mapped_column(
+        SmallInteger, default=0, server_default=text("0"), nullable=False
+    )
     college_id: Mapped[str | None] = mapped_column(
         String, unique=True, nullable=True
     )
@@ -61,6 +68,59 @@ class User(Base):
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
+    )
+
+    faculty_profile: Mapped["FacultyProfile | None"] = relationship(
+        "FacultyProfile",
+        back_populates="user",
+        uselist=False,
+        foreign_keys="FacultyProfile.user_id",
+        cascade="all, delete-orphan",
+    )
+
+
+class FacultyProfile(Base):
+    __tablename__ = "faculty_profiles"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    access_level: Mapped[int] = mapped_column(
+        SmallInteger, default=0, server_default=text("0"), nullable=False
+    )
+    requested_level: Mapped[int | None] = mapped_column(
+        SmallInteger, nullable=True
+    )
+    faculty_category: Mapped[str] = mapped_column(
+        String, default="teaching", server_default="teaching", nullable=False
+    )
+    designation: Mapped[str | None] = mapped_column(String, nullable=True)
+    school: Mapped[str | None] = mapped_column(String, nullable=True)
+    department: Mapped[str | None] = mapped_column(String, nullable=True)
+    employee_id: Mapped[str | None] = mapped_column(
+        String, unique=True, nullable=True
+    )
+    office_location: Mapped[str | None] = mapped_column(String, nullable=True)
+    level_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    level_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    user: Mapped["User"] = relationship(
+        "User",
+        back_populates="faculty_profile",
+        foreign_keys=[user_id],
     )
 
 

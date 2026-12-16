@@ -7,12 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user, require_roles
 from app.database import get_db
 from app.models import (
     Conversation,
     ConversationMember,
+    FacultyProfile,
     Message,
     MessageHiddenFor,
     MessageReport,
@@ -21,6 +23,7 @@ from app.models import (
     UserKeyBackup,
     UserPushToken,
 )
+from app.schemas import FacultyLevelUpdateRequest, UserOut
 from chat_crypto import (
     decrypt_server_message,
     encrypt_server_message,
@@ -1343,3 +1346,96 @@ async def update_report_status(
     await db.commit()
     await db.refresh(report)
     return report
+
+
+_LEVEL_TO_ROLE: dict[int, str] = {
+    0: "staff",
+    1: "staff",
+    2: "head",
+    3: "head",
+    100: "super_admin",
+}
+
+
+@router.post("/admin/faculty/level", response_model=UserOut)
+async def update_faculty_access_level(
+    body: FacultyLevelUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if current_user.access_level != 100:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admin (level 100) can update faculty access levels",
+        )
+
+    if body.access_level not in _LEVEL_TO_ROLE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="access_level must be 0, 1, 2, 3, or 100",
+        )
+
+    target_user = (
+        await db.execute(
+            select(User)
+            .options(selectinload(User.faculty_profile))
+            .where(User.id == body.user_id)
+        )
+    ).scalar_one_or_none()
+    if target_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target user not found",
+        )
+    if target_user.account_type != "faculty":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Access level can only be updated for faculty accounts",
+        )
+
+    if (
+        target_user.id == current_user.id
+        and target_user.access_level == 100
+        and body.access_level != 100
+    ):
+        super_admin_count = (
+            await db.execute(
+                select(func.count())
+                .select_from(User)
+                .where(User.access_level == 100)
+            )
+        ).scalar_one()
+        if super_admin_count <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot demote the last super_admin",
+            )
+
+    now = datetime.now(timezone.utc)
+    target_user.access_level = body.access_level
+    target_user.role = _LEVEL_TO_ROLE[body.access_level]
+
+    faculty_profile = target_user.faculty_profile
+    if faculty_profile is None:
+        faculty_profile = FacultyProfile(
+            user_id=target_user.id,
+            access_level=body.access_level,
+            level_updated_by=current_user.id,
+            level_updated_at=now,
+        )
+        db.add(faculty_profile)
+    else:
+        faculty_profile.access_level = body.access_level
+        faculty_profile.level_updated_by = current_user.id
+        faculty_profile.level_updated_at = now
+
+    await db.commit()
+    target_user = (
+        await db.execute(
+            select(User)
+            .options(selectinload(User.faculty_profile))
+            .where(User.id == target_user.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    return UserOut.model_validate(target_user)

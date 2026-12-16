@@ -89,6 +89,24 @@ async def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS dm_enabled BOOLEAN NOT NULL DEFAULT TRUE;",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type VARCHAR NOT NULL DEFAULT 'student';",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_level SMALLINT NOT NULL DEFAULT 0;",
+                """
+                CREATE TABLE IF NOT EXISTS faculty_profiles (
+                    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    access_level SMALLINT NOT NULL DEFAULT 0,
+                    requested_level SMALLINT NULL,
+                    faculty_category VARCHAR NOT NULL DEFAULT 'teaching',
+                    designation VARCHAR NULL,
+                    school VARCHAR NULL,
+                    department VARCHAR NULL,
+                    employee_id VARCHAR UNIQUE NULL,
+                    office_location VARCHAR NULL,
+                    level_updated_by UUID NULL REFERENCES users(id),
+                    level_updated_at TIMESTAMPTZ NULL,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                """,
                 """
                 CREATE TABLE IF NOT EXISTS user_keys (
                     user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

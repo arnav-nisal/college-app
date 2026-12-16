@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 10080
     REDIS_URL: str | None = None
     CHAT_ENCRYPTION_KEY: str = ""
+    ENABLE_DEMO_FACULTY_LOGIN: bool = False
+    FACULTY_EMAILS: str = ""
+    SUPER_ADMIN_EMAILS: str = ""
 
     model_config = SettingsConfigDict(
         env_file=(str(ENV_PATH), ".env"),

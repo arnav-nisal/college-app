@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   StyleSheet,
@@ -50,7 +51,7 @@ export default function LoginScreen() {
           throw new Error("Could not retrieve Google ID Token.");
         }
 
-        await signInWithGoogle(idToken);
+        await signInWithGoogle("student", idToken);
       } else {
         // Web fallback instructions or mock trigger
         setErrorMessage(
@@ -77,9 +78,19 @@ export default function LoginScreen() {
 
       if (err instanceof ApiError) {
         if (err.status === 403) {
-          setErrorMessage(
-            "Access Restricted: Only verified @despu.edu.in accounts are permitted to sign in."
-          );
+          const msg =
+            err.message ||
+            "Access Restricted: Only verified @despu.edu.in accounts are permitted to sign in.";
+          setErrorMessage(msg);
+          if (msg.toLowerCase().includes("faculty")) {
+            Alert.alert("Wrong Portal", msg, [
+              { text: "Cancel", style: "cancel" },
+              {
+                text: "Switch to Faculty Login",
+                onPress: () => router.replace("/faculty-login"),
+              },
+            ]);
+          }
           return;
         }
         setErrorMessage(err.message);

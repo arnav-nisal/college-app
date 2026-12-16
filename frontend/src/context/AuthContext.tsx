@@ -7,20 +7,12 @@ import React, {
   useState,
 } from "react";
 import { Platform } from "react-native";
-
-type GoogleSigninModule = typeof import("@react-native-google-signin/google-signin");
-
-function getGoogleSignin(): GoogleSigninModule["GoogleSignin"] | null {
-  if (Platform.OS === "web") {
-    return null;
-  }
-  return (require("@react-native-google-signin/google-signin") as GoogleSigninModule)
-    .GoogleSignin;
-}
+import { GoogleSignin } from "@react-native-google-signin/google-signin";
 import {
   completeOnboarding,
   getCurrentUser,
   getStoredToken,
+  loginAsDemoFaculty,
   loginWithGoogle,
   removeStoredToken,
   saveStoredToken,
@@ -34,11 +26,22 @@ import {
 } from "../services/chatPush";
 import { chatSocket } from "../services/chatSocket";
 
+function getGoogleSignin(): typeof GoogleSignin | null {
+  if (Platform.OS === "web") {
+    return null;
+  }
+  return GoogleSignin;
+}
+
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  signInWithGoogle: (idToken?: string) => Promise<User>;
+  signInWithGoogle: (
+    portal?: "student" | "faculty",
+    explicitIdToken?: string
+  ) => Promise<User>;
+  signInAsDemoFaculty: (resetOnboarding?: boolean) => Promise<User>;
   updateProfile: (payload: OnboardingPayload) => Promise<User>;
   setDmEnabledLocal: (enabled: boolean) => void;
   signOut: () => Promise<void>;
@@ -139,7 +142,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [user, token]);
 
   const signInWithGoogle = useCallback(
-    async (explicitIdToken?: string): Promise<User> => {
+    async (
+      portal: "student" | "faculty" = "student",
+      explicitIdToken?: string
+    ): Promise<User> => {
       let idToken = explicitIdToken;
 
       const googleSignin = getGoogleSignin();
@@ -156,7 +162,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         throw new Error("Unable to obtain Google ID Token.");
       }
 
-      const tokenResponse = await loginWithGoogle(idToken);
+      const tokenResponse = await loginWithGoogle(idToken, portal);
+      await saveStoredToken(tokenResponse.access_token);
+      setToken(tokenResponse.access_token);
+      setUser(tokenResponse.user);
+      return tokenResponse.user;
+    },
+    []
+  );
+
+  const signInAsDemoFaculty = useCallback(
+    async (resetOnboarding = false): Promise<User> => {
+      const tokenResponse = await loginAsDemoFaculty(resetOnboarding);
       await saveStoredToken(tokenResponse.access_token);
       setToken(tokenResponse.access_token);
       setUser(tokenResponse.user);
@@ -203,6 +220,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       token,
       isLoading,
       signInWithGoogle,
+      signInAsDemoFaculty,
       updateProfile,
       setDmEnabledLocal,
       signOut,
@@ -213,6 +231,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       token,
       isLoading,
       signInWithGoogle,
+      signInAsDemoFaculty,
       updateProfile,
       setDmEnabledLocal,
       signOut,

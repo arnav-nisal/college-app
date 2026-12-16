@@ -568,8 +568,8 @@ def test_websocket_auth_rejection_and_live_fanout(tmp_path):
                         "name": f"User {token}",
                     },
                 )
-                r1 = tc.post("/auth/google", json={"id_token": "wsuser1"})
-                r2 = tc.post("/auth/google", json={"id_token": "wsuser2"})
+                r1 = tc.post("/auth/google", json={"id_token": "2024501"})
+                r2 = tc.post("/auth/google", json={"id_token": "2024502"})
                 assert r1.status_code == 200 and r2.status_code == 200
                 t1 = r1.json()["access_token"]
                 t2 = r2.json()["access_token"]
@@ -935,8 +935,8 @@ def test_websocket_receives_message_deleted_event(tmp_path):
                         "name": f"User {token}",
                     },
                 )
-                r1 = tc.post("/auth/google", json={"id_token": "delws1"})
-                r2 = tc.post("/auth/google", json={"id_token": "delws2"})
+                r1 = tc.post("/auth/google", json={"id_token": "2024601"})
+                r2 = tc.post("/auth/google", json={"id_token": "2024602"})
                 t1 = r1.json()["access_token"]
                 t2 = r2.json()["access_token"]
                 u2_id = r2.json()["user"]["id"]

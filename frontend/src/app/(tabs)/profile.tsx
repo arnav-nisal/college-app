@@ -26,13 +26,23 @@ import {
 
 export default function ProfileScreen() {
   const { user, updateProfile, signOut } = useAuth();
+  const isFaculty = user?.account_type === "faculty";
+  const fp = user?.faculty_profile;
   const [isSigningOut, setIsSigningOut] = useState(false);
 
-  // Edit modal state
+  // Edit modal state (student + faculty)
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [academicYear, setAcademicYear] = useState(user?.academic_year || "");
   const [semester, setSemester] = useState(user?.semester || "");
   const [division, setDivision] = useState(user?.division || "");
+  const [designation, setDesignation] = useState(fp?.designation || "");
+  const [school, setSchool] = useState(fp?.school || "");
+  const [facultyDepartment, setFacultyDepartment] = useState(
+    fp?.department || user?.department || ""
+  );
+  const [officeLocation, setOfficeLocation] = useState(
+    fp?.office_location || ""
+  );
   const [bio, setBio] = useState(user?.bio || "");
   const [isSaving, setIsSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
@@ -54,6 +64,10 @@ export default function ProfileScreen() {
     setAcademicYear(user?.academic_year || "");
     setSemester(user?.semester || "");
     setDivision(user?.division || "");
+    setDesignation(fp?.designation || "");
+    setSchool(fp?.school || "");
+    setFacultyDepartment(fp?.department || user?.department || "");
+    setOfficeLocation(fp?.office_location || "");
     setBio(user?.bio || "");
     setEditError(null);
     setIsEditOpen(true);
@@ -69,25 +83,41 @@ export default function ProfileScreen() {
   const availableSemesters = academicYear
     ? SOET_SEMESTER_MAP[academicYear] || []
     : [];
-  const isEditValid = Boolean(academicYear && semester && division);
+  const isEditValid = isFaculty
+    ? Boolean(facultyDepartment.trim())
+    : Boolean(academicYear && semester && division);
 
   const handleSaveProfile = async () => {
     setEditError(null);
     if (!isEditValid) {
-      setEditError("Please complete Year, Semester, and Division.");
+      setEditError(
+        isFaculty
+          ? "Please enter your department."
+          : "Please complete Year, Semester, and Division."
+      );
       return;
     }
 
     setIsSaving(true);
     try {
-      await updateProfile({
-        college_id: extractedPrn || undefined,
-        department: user?.department || SOET_DEPARTMENT,
-        academic_year: academicYear,
-        semester,
-        division,
-        bio: bio.trim() || null,
-      });
+      if (isFaculty) {
+        await updateProfile({
+          department: facultyDepartment.trim(),
+          designation: designation.trim() || null,
+          school: school.trim() || null,
+          office_location: officeLocation.trim() || null,
+          bio: bio.trim() || null,
+        });
+      } else {
+        await updateProfile({
+          college_id: extractedPrn || undefined,
+          department: user?.department || SOET_DEPARTMENT,
+          academic_year: academicYear,
+          semester,
+          division,
+          bio: bio.trim() || null,
+        });
+      }
       setIsEditOpen(false);
       setSaveBanner("Profile updated");
     } catch (err: unknown) {
@@ -108,7 +138,7 @@ export default function ProfileScreen() {
     setIsTogglingDm(true);
     try {
       await updateProfile({
-        college_id: extractedPrn || undefined,
+        ...(isFaculty ? {} : { college_id: extractedPrn || undefined }),
         department: user?.department || SOET_DEPARTMENT,
         dm_enabled: nextValue,
       });
@@ -140,6 +170,32 @@ export default function ProfileScreen() {
         return "#10B981";
       default:
         return "#38BDF8";
+    }
+  };
+
+  const getAccessLevelLabel = (level?: number) => {
+    switch (level) {
+      case 100:
+        return "Level 100: Super Admin";
+      case 3:
+        return "Level 3: Leadership";
+      case 2:
+        return "Level 2: HOD";
+      case 1:
+        return "Level 1: Teaching";
+      default:
+        return "Level 0: Staff";
+    }
+  };
+
+  const getFacultyCategoryLabel = (cat?: string) => {
+    switch (cat) {
+      case "non_teaching":
+        return "Non-Teaching Staff";
+      case "leadership":
+        return "Leadership";
+      default:
+        return "Teaching Staff";
     }
   };
 
@@ -188,18 +244,40 @@ export default function ProfileScreen() {
         )}
 
         {/* Digital Campus ID Card */}
-        <View style={styles.identityCard}>
+        <View
+          style={[
+            styles.identityCard,
+            isFaculty && styles.facultyIdentityCard,
+          ]}
+        >
+          {isFaculty && (
+            <View style={styles.facultyCardHeader}>
+              <Text style={styles.facultyCardHeaderText}>
+                DESPU FACULTY ID CARD
+              </Text>
+              <View style={styles.facultyCategoryBadge}>
+                <Text style={styles.facultyCategoryBadgeText}>
+                  {getFacultyCategoryLabel(fp?.faculty_category)}
+                </Text>
+              </View>
+            </View>
+          )}
+
           <View style={styles.identityTopRow}>
             {user?.avatar_url ? (
               <Image
                 source={{ uri: user.avatar_url }}
-                style={styles.avatarImage}
+                style={[
+                  styles.avatarImage,
+                  isFaculty && { borderColor: roleColor },
+                ]}
               />
             ) : (
               <View
                 style={[
                   styles.avatarFallback,
                   { backgroundColor: `${roleColor}20` },
+                  isFaculty && { borderColor: roleColor },
                 ]}
               >
                 <Text style={[styles.avatarInitials, { color: roleColor }]}>
@@ -216,96 +294,190 @@ export default function ProfileScreen() {
                 {user?.email}
               </Text>
               <View style={styles.badgeRow}>
-                <View
+                {isFaculty ? (
+                  <>
+                    <View
+                      style={[
+                        styles.roleBadge,
+                        {
+                          backgroundColor: `${roleColor}18`,
+                          borderColor: `${roleColor}40`,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.roleBadgeText, { color: roleColor }]}>
+                        {getAccessLevelLabel(user?.access_level)}
+                      </Text>
+                    </View>
+                    {user?.access_level === 100 && (
+                      <View style={styles.superAdminControlsBadge}>
+                        <Ionicons
+                          name="shield-checkmark"
+                          size={11}
+                          color="#F43F5E"
+                        />
+                        <Text style={styles.superAdminControlsText}>
+                          Super Admin Controls
+                        </Text>
+                      </View>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <View
+                      style={[
+                        styles.roleBadge,
+                        {
+                          backgroundColor: `${roleColor}18`,
+                          borderColor: `${roleColor}40`,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.roleBadgeText, { color: roleColor }]}>
+                        {(user?.role || "student").toUpperCase()}
+                      </Text>
+                    </View>
+                    {extractedPrn ? (
+                      <View style={styles.prnPill}>
+                        <Text style={styles.prnPillText}>PRN {extractedPrn}</Text>
+                      </View>
+                    ) : null}
+                  </>
+                )}
+              </View>
+            </View>
+          </View>
+
+          {/* Academic / Faculty Details */}
+          {isFaculty ? (
+            <View style={styles.detailsSection}>
+              <View style={styles.fullRowItem}>
+                <Text style={styles.detailLabel}>Designation</Text>
+                <Text
                   style={[
-                    styles.roleBadge,
-                    {
-                      backgroundColor: `${roleColor}18`,
-                      borderColor: `${roleColor}40`,
-                    },
+                    styles.detailValue,
+                    !fp?.designation && styles.detailPlaceholder,
                   ]}
                 >
-                  <Text style={[styles.roleBadgeText, { color: roleColor }]}>
-                    {(user?.role || "student").toUpperCase()}
+                  {fp?.designation || "Not set — tap Edit to add"}
+                </Text>
+              </View>
+
+              <View style={styles.fullRowItem}>
+                <Text style={styles.detailLabel}>Department</Text>
+                <Text style={styles.detailValue}>
+                  {fp?.department || user?.department || "Not set"}
+                </Text>
+              </View>
+
+              <View style={styles.fullRowItem}>
+                <Text style={styles.detailLabel}>School</Text>
+                <Text
+                  style={[
+                    styles.detailValue,
+                    !fp?.school && styles.detailPlaceholder,
+                  ]}
+                >
+                  {fp?.school || "Not set"}
+                </Text>
+              </View>
+
+              <View style={styles.twoColRow}>
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>Office / Cabin</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      !fp?.office_location && styles.detailPlaceholder,
+                    ]}
+                  >
+                    {fp?.office_location || "Not set"}
                   </Text>
                 </View>
-                {extractedPrn ? (
-                  <View style={styles.prnPill}>
-                    <Text style={styles.prnPillText}>PRN {extractedPrn}</Text>
-                  </View>
-                ) : null}
+
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>Employee ID</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      !(fp?.employee_id || user?.college_id) &&
+                        styles.detailPlaceholder,
+                    ]}
+                  >
+                    {fp?.employee_id || user?.college_id || "Not assigned"}
+                  </Text>
+                </View>
               </View>
             </View>
-          </View>
-
-          {/* Academic Details */}
-          <View style={styles.detailsSection}>
-            <View style={styles.fullRowItem}>
-              <Text style={styles.detailLabel}>Academic Program</Text>
-              <Text
-                style={[
-                  styles.detailValue,
-                  !user?.program && styles.detailPlaceholder,
-                ]}
-              >
-                {user?.program || "Not selected — tap Edit to set"}
-              </Text>
-            </View>
-
-            <View style={styles.fullRowItem}>
-              <Text style={styles.detailLabel}>School / Department</Text>
-              <Text style={styles.detailValue}>
-                {user?.department || SOET_DEPARTMENT}
-              </Text>
-            </View>
-
-            <View style={styles.twoColRow}>
-              <View style={styles.colItem}>
-                <Text style={styles.detailLabel}>Academic Year</Text>
+          ) : (
+            <View style={styles.detailsSection}>
+              <View style={styles.fullRowItem}>
+                <Text style={styles.detailLabel}>Academic Program</Text>
                 <Text
                   style={[
                     styles.detailValue,
-                    !user?.academic_year && styles.detailPlaceholder,
+                    !user?.program && styles.detailPlaceholder,
                   ]}
                 >
-                  {user?.academic_year || "Not set"}
+                  {user?.program || "Not selected — tap Edit to set"}
                 </Text>
               </View>
 
-              <View style={styles.colItem}>
-                <Text style={styles.detailLabel}>Semester</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    !user?.semester && styles.detailPlaceholder,
-                  ]}
-                >
-                  {user?.semester || "Not set"}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.twoColRow}>
-              <View style={styles.colItem}>
-                <Text style={styles.detailLabel}>Class Division</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    !user?.division && styles.detailPlaceholder,
-                  ]}
-                >
-                  {user?.division || "Not set"}
-                </Text>
-              </View>
-
-              <View style={styles.colItem}>
-                <Text style={styles.detailLabel}>College ID / PRN</Text>
+              <View style={styles.fullRowItem}>
+                <Text style={styles.detailLabel}>School / Department</Text>
                 <Text style={styles.detailValue}>
-                  {extractedPrn || "Not assigned"}
+                  {user?.department || SOET_DEPARTMENT}
                 </Text>
               </View>
+
+              <View style={styles.twoColRow}>
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>Academic Year</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      !user?.academic_year && styles.detailPlaceholder,
+                    ]}
+                  >
+                    {user?.academic_year || "Not set"}
+                  </Text>
+                </View>
+
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>Semester</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      !user?.semester && styles.detailPlaceholder,
+                    ]}
+                  >
+                    {user?.semester || "Not set"}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.twoColRow}>
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>Class Division</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      !user?.division && styles.detailPlaceholder,
+                    ]}
+                  >
+                    {user?.division || "Not set"}
+                  </Text>
+                </View>
+
+                <View style={styles.colItem}>
+                  <Text style={styles.detailLabel}>College ID / PRN</Text>
+                  <Text style={styles.detailValue}>
+                    {extractedPrn || "Not assigned"}
+                  </Text>
+                </View>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Bio Section */}
           <Pressable
@@ -459,116 +631,170 @@ export default function ProfileScreen() {
                 </View>
               )}
 
-              {/* Locked Academic Program */}
-              {user?.program ? (
-                <View style={styles.fieldGroup}>
-                  <Text style={styles.fieldLabel}>SOET Academic Program</Text>
-                  <View style={styles.lockedProgramBox}>
-                    <Text style={styles.lockedProgramText}>{user.program}</Text>
-                    <Ionicons name="lock-closed-outline" size={16} color="#64748B" />
-                  </View>
-                </View>
-              ) : null}
-
-              {/* Academic Year */}
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Academic Year</Text>
-                <View style={styles.chipGrid}>
-                  {SOET_YEARS.map((yr) => {
-                    const selected = academicYear === yr;
-                    return (
-                      <Pressable
-                        key={yr}
-                        style={[
-                          styles.gridChip,
-                          selected && styles.optionCardSelected,
-                        ]}
-                        onPress={() => handleSelectYear(yr)}
-                      >
-                        <Text
-                          style={[
-                            styles.chipLabel,
-                            selected && styles.optionTextSelected,
-                          ]}
-                        >
-                          {yr}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {/* Current Semester */}
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Current Semester</Text>
-                {availableSemesters.length > 0 ? (
-                  <View style={styles.chipGrid}>
-                    {availableSemesters.map((sem) => {
-                      const selected = semester === sem;
-                      return (
-                        <Pressable
-                          key={sem}
-                          style={[
-                            styles.gridChip,
-                            selected && styles.optionCardSelected,
-                          ]}
-                          onPress={() => setSemester(sem)}
-                        >
-                          <Text
-                            style={[
-                              styles.chipLabel,
-                              selected && styles.optionTextSelected,
-                            ]}
-                          >
-                            {sem}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                ) : (
-                  <View style={styles.awaitingBox}>
-                    <Ionicons
-                      name="information-circle-outline"
-                      size={16}
-                      color="#64748B"
+              {isFaculty ? (
+                <>
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Designation</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="e.g. Assistant Professor"
+                      placeholderTextColor="#64748B"
+                      value={designation}
+                      onChangeText={setDesignation}
+                      maxLength={128}
                     />
-                    <Text style={styles.awaitingText}>
-                      Select an academic year above to choose your semester.
-                    </Text>
                   </View>
-                )}
-              </View>
 
-              {/* Class Division */}
-              <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>Class Division</Text>
-                <View style={styles.divisionRow}>
-                  {SOET_DIVISIONS.map((div) => {
-                    const selected = division === div;
-                    return (
-                      <Pressable
-                        key={div}
-                        style={[
-                          styles.divisionChip,
-                          selected && styles.optionCardSelected,
-                        ]}
-                        onPress={() => setDivision(div)}
-                      >
-                        <Text
-                          style={[
-                            styles.chipLabel,
-                            selected && styles.optionTextSelected,
-                          ]}
-                        >
-                          {div}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Department</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="e.g. Computer Science & Engineering"
+                      placeholderTextColor="#64748B"
+                      value={facultyDepartment}
+                      onChangeText={setFacultyDepartment}
+                      maxLength={128}
+                    />
+                  </View>
+
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>School</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="e.g. School of Engineering & Technology"
+                      placeholderTextColor="#64748B"
+                      value={school}
+                      onChangeText={setSchool}
+                      maxLength={128}
+                    />
+                  </View>
+
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Office / Cabin Location</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="e.g. SOET Block B, Room 304"
+                      placeholderTextColor="#64748B"
+                      value={officeLocation}
+                      onChangeText={setOfficeLocation}
+                      maxLength={128}
+                    />
+                  </View>
+                </>
+              ) : (
+                <>
+                  {/* Locked Academic Program */}
+                  {user?.program ? (
+                    <View style={styles.fieldGroup}>
+                      <Text style={styles.fieldLabel}>SOET Academic Program</Text>
+                      <View style={styles.lockedProgramBox}>
+                        <Text style={styles.lockedProgramText}>{user.program}</Text>
+                        <Ionicons name="lock-closed-outline" size={16} color="#64748B" />
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {/* Academic Year */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Academic Year</Text>
+                    <View style={styles.chipGrid}>
+                      {SOET_YEARS.map((yr) => {
+                        const selected = academicYear === yr;
+                        return (
+                          <Pressable
+                            key={yr}
+                            style={[
+                              styles.gridChip,
+                              selected && styles.optionCardSelected,
+                            ]}
+                            onPress={() => handleSelectYear(yr)}
+                          >
+                            <Text
+                              style={[
+                                styles.chipLabel,
+                                selected && styles.optionTextSelected,
+                              ]}
+                            >
+                              {yr}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  {/* Current Semester */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Current Semester</Text>
+                    {availableSemesters.length > 0 ? (
+                      <View style={styles.chipGrid}>
+                        {availableSemesters.map((sem) => {
+                          const selected = semester === sem;
+                          return (
+                            <Pressable
+                              key={sem}
+                              style={[
+                                styles.gridChip,
+                                selected && styles.optionCardSelected,
+                              ]}
+                              onPress={() => setSemester(sem)}
+                            >
+                              <Text
+                                style={[
+                                  styles.chipLabel,
+                                  selected && styles.optionTextSelected,
+                                ]}
+                              >
+                                {sem}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <View style={styles.awaitingBox}>
+                        <Ionicons
+                          name="information-circle-outline"
+                          size={16}
+                          color="#64748B"
+                        />
+                        <Text style={styles.awaitingText}>
+                          Select an academic year above to choose your semester.
                         </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Class Division */}
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>Class Division</Text>
+                    <View style={styles.divisionRow}>
+                      {SOET_DIVISIONS.map((div) => {
+                        const selected = division === div;
+                        return (
+                          <Pressable
+                            key={div}
+                            style={[
+                              styles.divisionChip,
+                              selected && styles.optionCardSelected,
+                            ]}
+                            onPress={() => setDivision(div)}
+                          >
+                            <Text
+                              style={[
+                                styles.chipLabel,
+                                selected && styles.optionTextSelected,
+                              ]}
+                            >
+                              {div}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </>
+              )}
 
               {/* Bio */}
               <View style={styles.fieldGroup}>
@@ -680,6 +906,53 @@ const styles = StyleSheet.create({
     padding: 18,
     borderWidth: 1,
     borderColor: "#1E293B",
+  },
+  facultyIdentityCard: {
+    borderColor: "rgba(168, 85, 247, 0.35)",
+  },
+  facultyCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  facultyCardHeaderText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#C084FC",
+    letterSpacing: 0.8,
+  },
+  facultyCategoryBadge: {
+    backgroundColor: "rgba(168, 85, 247, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(168, 85, 247, 0.3)",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  facultyCategoryBadgeText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#C084FC",
+  },
+  superAdminControlsBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "rgba(244, 63, 94, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(244, 63, 94, 0.35)",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  superAdminControlsText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#F43F5E",
   },
   identityTopRow: {
     flexDirection: "row",

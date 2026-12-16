@@ -163,11 +163,21 @@ async function request<T>(
 }
 
 export async function loginWithGoogle(
-  idToken: string
+  idToken: string,
+  portal: "student" | "faculty" = "student"
 ): Promise<TokenResponse> {
   return request<TokenResponse>("/auth/google", {
     method: "POST",
-    body: JSON.stringify({ id_token: idToken }),
+    body: JSON.stringify({ id_token: idToken, portal }),
+  });
+}
+
+export async function loginAsDemoFaculty(
+  resetOnboarding = false
+): Promise<TokenResponse> {
+  return request<TokenResponse>("/auth/demo-faculty-login", {
+    method: "POST",
+    body: JSON.stringify({ reset_onboarding: resetOnboarding }),
   });
 }
 

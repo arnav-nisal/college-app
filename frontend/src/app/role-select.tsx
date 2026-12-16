@@ -76,7 +76,7 @@ export default function RoleSelectScreen() {
             </View>
             <View style={styles.cardContent}>
               <View style={styles.cardTitleRow}>
-                <Text style={styles.cardTitle}>Faculty & Staff</Text>
+                <Text style={styles.cardTitle}>Faculty & Staff Portal</Text>
                 <View style={[styles.badge, styles.facultyBadge]}>
                   <Text style={[styles.badgeText, styles.facultyBadgeText]}>
                     Staff ID
@@ -84,7 +84,7 @@ export default function RoleSelectScreen() {
                 </View>
               </View>
               <Text style={styles.cardDescription}>
-                For professors, HODs, academic deans, and administration staff.
+                Teaching, Non-Teaching, HODs, Deans, and Leadership.
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color="#64748B" />
