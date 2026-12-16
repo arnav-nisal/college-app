@@ -7,7 +7,16 @@ import React, {
   useState,
 } from "react";
 import { Platform } from "react-native";
-import { GoogleSignin } from "@react-native-google-signin/google-signin";
+
+type GoogleSigninModule = typeof import("@react-native-google-signin/google-signin");
+
+function getGoogleSignin(): GoogleSigninModule["GoogleSignin"] | null {
+  if (Platform.OS === "web") {
+    return null;
+  }
+  return (require("@react-native-google-signin/google-signin") as GoogleSigninModule)
+    .GoogleSignin;
+}
 import {
   completeOnboarding,
   getCurrentUser,
@@ -48,9 +57,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   // Initialize Google Sign In configuration
   useEffect(() => {
     const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
-    if (webClientId && Platform.OS !== "web") {
+    const googleSignin = getGoogleSignin();
+    if (webClientId && googleSignin) {
       try {
-        GoogleSignin.configure({
+        googleSignin.configure({
           webClientId,
           hostedDomain: "despu.edu.in",
           offlineAccess: false,
@@ -132,9 +142,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     async (explicitIdToken?: string): Promise<User> => {
       let idToken = explicitIdToken;
 
-      if (!idToken && Platform.OS !== "web") {
-        await GoogleSignin.hasPlayServices();
-        const signInResult = await GoogleSignin.signIn();
+      const googleSignin = getGoogleSignin();
+      if (!idToken && googleSignin) {
+        await googleSignin.hasPlayServices();
+        const signInResult = await googleSignin.signIn();
         // In @react-native-google-signin/google-signin v13+, idToken is in data.idToken
         idToken =
           signInResult.data?.idToken ||
@@ -176,9 +187,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser(null);
     setToken(null);
 
-    if (Platform.OS !== "web") {
+    const googleSignin = getGoogleSignin();
+    if (googleSignin) {
       try {
-        await GoogleSignin.signOut();
+        await googleSignin.signOut();
       } catch {
         // Ignore signout error if session already revoked
       }

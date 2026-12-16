@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "DESPU Connect",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -22,7 +22,7 @@
       "googleServicesFile": "./google-services.json"
     },
     "web": {
-      "output": "server",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -36,10 +36,10 @@
         }
       ],
       "expo-secure-store",
-      "@react-native-google-signin/google-signin",
+      "@react-native-google-signin/google-signin/app.plugin.js",
       "expo-image",
       "expo-sqlite",
-      "react-native-quick-crypto",
+      "react-native-quick-crypto/app.plugin.js",
       "expo-notifications"
     ],
     "experiments": {
