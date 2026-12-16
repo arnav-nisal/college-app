@@ -103,7 +103,6 @@ export async function registerForPushNotificationsAsync(): Promise<
       await Notifications.setNotificationChannelAsync("despu-messages", {
         name: "Campus Messages",
         importance: AndroidImportance.MAX,
-        sound: "default",
         vibrationPattern: [0, 250, 250, 250],
         lightColor: "#38BDF8",
       });
