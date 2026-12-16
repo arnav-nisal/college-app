@@ -46,6 +46,7 @@ def build_expo_push_messages(
                 "body": body,
                 "data": data,
                 "channelId": "despu-messages",
+                "categoryId": "despu-message-actions",
             }
         )
     return messages

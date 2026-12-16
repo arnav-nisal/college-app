@@ -3,7 +3,17 @@ import * as Notifications from "expo-notifications";
 import { AndroidImportance } from "expo-notifications";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { registerPushToken, unregisterPushToken } from "./api";
+import {
+  markConversationRead,
+  registerPushToken,
+  sendChatMessage,
+  unregisterPushToken,
+  updateConversationMute,
+} from "./api";
+import {
+  updateConversationMutedInCache,
+  upsertMessages,
+} from "./chatDb";
 
 export type PushRegistrationStatus =
   | "idle"
@@ -77,6 +87,43 @@ export function getPushDiagnostics(): PushDiagnostics {
   return { ...pushDiagnostics };
 }
 
+const MESSAGE_CATEGORY_ID = "despu-message-actions";
+
+async function ensureNotificationCategory(): Promise<void> {
+  if (Platform.OS === "web") return;
+  try {
+    await Notifications.setNotificationCategoryAsync(MESSAGE_CATEGORY_ID, [
+      {
+        identifier: "reply",
+        buttonTitle: "Reply",
+        textInput: {
+          submitButtonTitle: "Send",
+          placeholder: "Type a reply...",
+        },
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+      {
+        identifier: "mark_read",
+        buttonTitle: "Mark as read",
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+      {
+        identifier: "mute",
+        buttonTitle: "Mute",
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+    ]);
+  } catch (err) {
+    console.warn("Notification category setup skipped:", err);
+  }
+}
+
 export async function registerForPushNotificationsAsync(): Promise<
   string | null
 > {
@@ -107,6 +154,8 @@ export async function registerForPushNotificationsAsync(): Promise<
         lightColor: "#38BDF8",
       });
     }
+
+    await ensureNotificationCategory();
 
     const { status: existingStatus } =
       await Notifications.getPermissionsAsync();
@@ -184,10 +233,10 @@ export async function unregisterChatPushNotifications(): Promise<void> {
   }
 }
 
-function handleNotificationResponse(
+async function handleNotificationResponse(
   response: Notifications.NotificationResponse | null,
   onOpenConversation: (conversationId: string) => void
-): void {
+): Promise<void> {
   if (!response) return;
   const identifier = response.notification?.request?.identifier;
   if (identifier && identifier === lastHandledNotificationId) {
@@ -197,12 +246,59 @@ function handleNotificationResponse(
     | Record<string, unknown>
     | undefined;
   const convId = data?.conversation_id;
-  if (typeof convId === "string" && convId.length > 0) {
-    if (identifier) {
-      lastHandledNotificationId = identifier;
-    }
-    onOpenConversation(convId);
+  if (typeof convId !== "string" || convId.length === 0) {
+    return;
   }
+
+  if (identifier) {
+    lastHandledNotificationId = identifier;
+  }
+
+  const actionId = response.actionIdentifier;
+
+  if (actionId === "reply") {
+    const replyText = response.userText?.trim();
+    if (replyText) {
+      try {
+        const sent = await sendChatMessage(convId, { plaintext: replyText });
+        await upsertMessages([sent]);
+        await markConversationRead(convId).catch(() => {});
+      } catch (err) {
+        console.warn("Inline notification reply failed:", err);
+      }
+    }
+    if (identifier) {
+      await Notifications.dismissNotificationAsync(identifier).catch(() => {});
+    }
+    return;
+  }
+
+  if (actionId === "mark_read") {
+    try {
+      await markConversationRead(convId);
+    } catch (err) {
+      console.warn("Notification mark-as-read failed:", err);
+    }
+    if (identifier) {
+      await Notifications.dismissNotificationAsync(identifier).catch(() => {});
+    }
+    return;
+  }
+
+  if (actionId === "mute") {
+    try {
+      await updateConversationMute(convId, true);
+      await updateConversationMutedInCache(convId, true);
+    } catch (err) {
+      console.warn("Notification mute failed:", err);
+    }
+    if (identifier) {
+      await Notifications.dismissNotificationAsync(identifier).catch(() => {});
+    }
+    return;
+  }
+
+  onOpenConversation(convId);
 }
 
 export function subscribeToNotificationTaps(
@@ -212,15 +308,17 @@ export function subscribeToNotificationTaps(
     return () => {};
   }
   try {
+    void ensureNotificationCategory();
+
     void Notifications.getLastNotificationResponseAsync()
       .then((lastResponse) => {
-        handleNotificationResponse(lastResponse, onOpenConversation);
+        void handleNotificationResponse(lastResponse, onOpenConversation);
       })
       .catch(() => {});
 
     const sub = Notifications.addNotificationResponseReceivedListener(
       (response) => {
-        handleNotificationResponse(response, onOpenConversation);
+        void handleNotificationResponse(response, onOpenConversation);
       }
     );
     return () => sub.remove();
