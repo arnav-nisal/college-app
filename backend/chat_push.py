@@ -20,6 +20,7 @@ def build_expo_push_messages(
     *,
     conversation_id: UUID | str,
     conversation_title: str | None,
+    conversation_type: str = "group",
     sender_name: str,
     plaintext_preview: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -29,7 +30,16 @@ def build_expo_push_messages(
 
     title = conversation_title or sender_name
     clean_preview = " ".join((plaintext_preview or "").split())[:120]
-    data = {"conversation_id": str(conversation_id)}
+    category_id = (
+        "despu_broadcast_actions"
+        if conversation_type == "broadcast"
+        else "despu_message_actions"
+    )
+    data = {
+        "conversation_id": str(conversation_id),
+        "conversation_type": conversation_type,
+        "conversation_title": conversation_title or "",
+    }
 
     messages: list[dict[str, Any]] = []
     for token, hide_preview in recipients:
@@ -46,7 +56,7 @@ def build_expo_push_messages(
                 "body": body,
                 "data": data,
                 "channelId": "despu-messages",
-                "categoryId": "despu-message-actions",
+                "categoryId": category_id,
             }
         )
     return messages

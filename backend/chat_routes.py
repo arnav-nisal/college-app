@@ -1479,6 +1479,7 @@ async def send_message(
             offline_recipients,
             conversation_id=conv.id,
             conversation_title=conv.title,
+            conversation_type=conv.type,
             sender_name=current_user.full_name,
             plaintext_preview=body.plaintext,
         )

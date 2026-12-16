@@ -25,6 +25,7 @@ import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
   deleteChatMessage,
+  fetchConversationMembers,
   fetchConversations,
   fetchMessages,
   markConversationRead,
@@ -39,6 +40,7 @@ import {
   removeCachedConversation,
   updateCachedMessageReactions,
   updatePeerDmStatusInCache,
+  upsertConversations,
   upsertMessages,
 } from "../../services/chatDb";
 import { setActiveConversationId } from "../../services/chatPush";
@@ -411,7 +413,61 @@ export default function ChatThreadScreen() {
         }
       }
 
-      if ((match?.type ?? convType) === "dm") {
+      if (!match) {
+        try {
+          const [groupsRes, dmsRes] = await Promise.all([
+            fetchConversations("groups"),
+            fetchConversations("dms"),
+          ]);
+          if (!active) return;
+          await Promise.all([
+            upsertConversations("groups", groupsRes.conversations),
+            upsertConversations("dms", dmsRes.conversations),
+          ]);
+          const liveMatch = [
+            ...groupsRes.conversations,
+            ...dmsRes.conversations,
+          ].find((c) => c.id === conversationId);
+          if (liveMatch) {
+            setTitle(
+              liveMatch.peer?.full_name || liveMatch.title || "Conversation"
+            );
+            setConvType(liveMatch.type);
+            setMyRole(liveMatch.my_role);
+            setIsMuted(Boolean(liveMatch.is_muted));
+            if (liveMatch.peer?.id || liveMatch.peer_user_id) {
+              setPeerId(liveMatch.peer?.id || liveMatch.peer_user_id || "");
+            }
+            if (liveMatch.peer_account_type) {
+              setPeerAccountType(liveMatch.peer_account_type);
+            } else if (liveMatch.peer?.role) {
+              setPeerAccountType(
+                liveMatch.peer.role !== "student" ? "faculty" : "student"
+              );
+            }
+            if (liveMatch.peer_dm_enabled !== undefined) {
+              setPeerDmEnabled(liveMatch.peer_dm_enabled);
+            } else if (liveMatch.peer?.dm_enabled !== undefined) {
+              setPeerDmEnabled(liveMatch.peer.dm_enabled);
+            }
+            if (liveMatch.peer_is_online !== undefined) {
+              setPeerIsOnline(Boolean(liveMatch.peer_is_online));
+            }
+            if (liveMatch.peer_last_read_at !== undefined) {
+              setPeerLastReadAt(liveMatch.peer_last_read_at ?? null);
+            }
+          } else {
+            const membersRes = await fetchConversationMembers(conversationId);
+            if (!active) return;
+            setConvType(membersRes.type);
+            if (membersRes.title) setTitle(membersRes.title);
+            setIsMuted(Boolean(membersRes.is_muted));
+            setMyRole(membersRes.my_role);
+          }
+        } catch {
+          // Best-effort metadata hydration on cold deep-link
+        }
+      } else if (match.type === "dm") {
         try {
           const res = await fetchConversations("dms");
           if (!active) return;
@@ -438,7 +494,7 @@ export default function ChatThreadScreen() {
     return () => {
       active = false;
     };
-  }, [conversationId, convType]);
+  }, [conversationId]);
 
   const mergeMessagesDesc = useCallback(
     (existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] => {

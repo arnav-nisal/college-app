@@ -87,7 +87,14 @@ export function getPushDiagnostics(): PushDiagnostics {
   return { ...pushDiagnostics };
 }
 
-const MESSAGE_CATEGORY_ID = "despu-message-actions";
+const MESSAGE_CATEGORY_ID = "despu_message_actions";
+const BROADCAST_CATEGORY_ID = "despu_broadcast_actions";
+
+export interface NotificationTapTarget {
+  conversationId: string;
+  type?: string;
+  title?: string;
+}
 
 async function ensureNotificationCategory(): Promise<void> {
   if (Platform.OS === "web") return;
@@ -104,6 +111,23 @@ async function ensureNotificationCategory(): Promise<void> {
           opensAppToForeground: false,
         },
       },
+      {
+        identifier: "mark_read",
+        buttonTitle: "Mark as read",
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+      {
+        identifier: "mute",
+        buttonTitle: "Mute",
+        options: {
+          opensAppToForeground: false,
+        },
+      },
+    ]);
+
+    await Notifications.setNotificationCategoryAsync(BROADCAST_CATEGORY_ID, [
       {
         identifier: "mark_read",
         buttonTitle: "Mark as read",
@@ -235,7 +259,7 @@ export async function unregisterChatPushNotifications(): Promise<void> {
 
 async function handleNotificationResponse(
   response: Notifications.NotificationResponse | null,
-  onOpenConversation: (conversationId: string) => void
+  onOpenConversation: (target: NotificationTapTarget) => void
 ): Promise<void> {
   if (!response) return;
   const identifier = response.notification?.request?.identifier;
@@ -298,11 +322,24 @@ async function handleNotificationResponse(
     return;
   }
 
-  onOpenConversation(convId);
+  const convType =
+    typeof data?.conversation_type === "string"
+      ? data.conversation_type
+      : undefined;
+  const convTitle =
+    typeof data?.conversation_title === "string" && data.conversation_title.length > 0
+      ? data.conversation_title
+      : undefined;
+
+  onOpenConversation({
+    conversationId: convId,
+    type: convType,
+    title: convTitle,
+  });
 }
 
 export function subscribeToNotificationTaps(
-  onOpenConversation: (conversationId: string) => void
+  onOpenConversation: (target: NotificationTapTarget) => void
 ): () => void {
   if (Platform.OS === "web") {
     return () => {};

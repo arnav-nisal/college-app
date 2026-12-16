@@ -39,8 +39,15 @@ function RouteGate() {
 
   useEffect(() => {
     if (!user || !user.is_profile_complete) return undefined;
-    return subscribeToNotificationTaps((conversationId) => {
-      router.push(`/chat/${encodeURIComponent(conversationId)}`);
+    return subscribeToNotificationTaps(({ conversationId, type, title }) => {
+      router.push({
+        pathname: "/chat/[id]",
+        params: {
+          id: conversationId,
+          ...(type ? { type } : {}),
+          ...(title ? { title } : {}),
+        },
+      });
     });
   }, [user, router]);
 
