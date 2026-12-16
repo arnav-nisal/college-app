@@ -6,8 +6,11 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { Platform } from "react-native";
-import { GoogleSignin } from "@react-native-google-signin/google-signin";
+import {
+  configureGoogleSignIn,
+  signInWithGoogleNative,
+  signOutGoogleNative,
+} from "../services/googleSignin";
 import {
   completeOnboarding,
   getCurrentUser,
@@ -28,13 +31,6 @@ import {
   unregisterChatPushNotifications,
 } from "../services/chatPush";
 import { chatSocket } from "../services/chatSocket";
-
-function getGoogleSignin(): typeof GoogleSignin | null {
-  if (Platform.OS === "web") {
-    return null;
-  }
-  return GoogleSignin;
-}
 
 interface AuthContextType {
   user: User | null;
@@ -63,14 +59,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   // Initialize Google Sign In configuration
   useEffect(() => {
     const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
-    const googleSignin = getGoogleSignin();
-    if (webClientId && googleSignin) {
+    if (webClientId) {
       try {
-        googleSignin.configure({
-          webClientId,
-          hostedDomain: "despu.edu.in",
-          offlineAccess: false,
-        });
+        configureGoogleSignIn(webClientId);
       } catch (err) {
         console.warn("GoogleSignin.configure failed:", err);
       }
@@ -152,14 +143,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     ): Promise<User> => {
       let idToken = explicitIdToken;
 
-      const googleSignin = getGoogleSignin();
-      if (!idToken && googleSignin) {
-        await googleSignin.hasPlayServices();
-        const signInResult = await googleSignin.signIn();
-        // In @react-native-google-signin/google-signin v13+, idToken is in data.idToken
-        idToken =
-          signInResult.data?.idToken ||
-          (signInResult as unknown as { idToken?: string }).idToken;
+      if (!idToken) {
+        idToken = (await signInWithGoogleNative()) ?? undefined;
       }
 
       if (!idToken) {
@@ -213,13 +198,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser(null);
     setToken(null);
 
-    const googleSignin = getGoogleSignin();
-    if (googleSignin) {
-      try {
-        await googleSignin.signOut();
-      } catch {
-        // Ignore signout error if session already revoked
-      }
+    try {
+      await signOutGoogleNative();
+    } catch {
+      // Ignore signout error if session already revoked
     }
   }, []);
 

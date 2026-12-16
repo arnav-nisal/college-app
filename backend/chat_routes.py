@@ -133,6 +133,7 @@ class MessageOut(BaseModel):
     franking_tag: str | None = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     reply_to_id: UUID | None = None
+    delivered_at: datetime | None = None
     deleted_at: datetime | None = None
     deleted_by: UUID | None = None
     created_at: datetime
@@ -154,6 +155,8 @@ class ConversationOut(BaseModel):
     peer_user_id: str | None = None
     peer_account_type: Literal["student", "faculty"] | None = None
     peer_dm_enabled: bool = True
+    peer_is_online: bool = False
+    peer_last_read_at: datetime | None = None
     latest_message: MessageOut | None = None
 
 
@@ -255,6 +258,7 @@ def _serialize_message(msg: Message) -> MessageOut:
             franking_tag=None,
             attachments=[],
             reply_to_id=msg.reply_to_id,
+            delivered_at=msg.delivered_at,
             deleted_at=msg.deleted_at,
             deleted_by=msg.deleted_by,
             created_at=msg.created_at,
@@ -293,6 +297,7 @@ def _serialize_message(msg: Message) -> MessageOut:
         franking_tag=msg.franking_tag,
         attachments=list(msg.attachments or []),
         reply_to_id=msg.reply_to_id,
+        delivered_at=msg.delivered_at,
         deleted_at=msg.deleted_at,
         deleted_by=msg.deleted_by,
         created_at=msg.created_at,
@@ -635,6 +640,15 @@ async def list_conversations(
         cid: int(cnt) for cid, cnt in (await db.execute(unread_stmt)).all()
     }
 
+    dm_peer_ids: list[UUID] = []
+    for conv, _ in conv_rows:
+        if conv.type == "dm":
+            for _, usr in members_by_conv.get(conv.id, []):
+                if usr.id != current_user.id:
+                    dm_peer_ids.append(usr.id)
+                    break
+    online_peer_ids = await chat_realtime_manager.get_online_user_ids(dm_peer_ids)
+
     results: list[ConversationOut] = []
     for conv, my_mem in conv_rows:
         conv_members = members_by_conv.get(conv.id, [])
@@ -642,8 +656,10 @@ async def list_conversations(
         peer_user_id: str | None = None
         peer_account_type: Literal["student", "faculty"] | None = None
         peer_dm_enabled = True
+        peer_is_online = False
+        peer_last_read_at: datetime | None = None
         if conv.type == "dm":
-            for _, usr in conv_members:
+            for mem, usr in conv_members:
                 if usr.id != current_user.id:
                     peer_user_id = str(usr.id)
                     peer_account_type = (
@@ -652,6 +668,8 @@ async def list_conversations(
                         else "student"
                     )
                     peer_dm_enabled = bool(usr.dm_enabled)
+                    peer_is_online = usr.id in online_peer_ids
+                    peer_last_read_at = mem.last_read_at
                     peer_summary = PeerSummaryOut(
                         id=usr.id,
                         full_name=usr.full_name,
@@ -685,6 +703,8 @@ async def list_conversations(
                 peer_user_id=peer_user_id,
                 peer_account_type=peer_account_type,
                 peer_dm_enabled=peer_dm_enabled,
+                peer_is_online=peer_is_online,
+                peer_last_read_at=peer_last_read_at,
                 latest_message=serialized_latest,
             )
         )
@@ -783,19 +803,25 @@ async def get_or_create_dm(
         await db.refresh(existing_conv)
 
         chat_realtime_manager.register_user_in_conversation(
-            current_user.id, existing_conv.id
+            current_user.id, existing_conv.id, is_dm=True
         )
         chat_realtime_manager.register_user_in_conversation(
-            recipient.id, existing_conv.id
+            recipient.id, existing_conv.id, is_dm=True
         )
     else:
-        my_mem_res = await db.execute(
-            select(ConversationMember).where(
-                ConversationMember.conversation_id == existing_conv.id,
-                ConversationMember.user_id == current_user.id,
+        mem_rows = (
+            await db.execute(
+                select(ConversationMember).where(
+                    ConversationMember.conversation_id == existing_conv.id,
+                    ConversationMember.user_id.in_(
+                        [current_user.id, recipient.id]
+                    ),
+                )
             )
-        )
-        my_member = my_mem_res.scalar_one()
+        ).scalars().all()
+        mem_map = {m.user_id: m for m in mem_rows}
+        my_member = mem_map[current_user.id]
+        peer_member = mem_map[recipient.id]
 
     hidden_subq = select(MessageHiddenFor.message_id).where(
         MessageHiddenFor.user_id == current_user.id
@@ -829,6 +855,7 @@ async def get_or_create_dm(
         if recipient.account_type == "faculty" or recipient.role != "student"
         else "student"
     )
+    peer_is_online = await chat_realtime_manager.is_user_online(recipient.id)
     return ConversationOut(
         id=existing_conv.id,
         type="dm",
@@ -853,6 +880,8 @@ async def get_or_create_dm(
         peer_user_id=str(recipient.id),
         peer_account_type=recipient_account_type,
         peer_dm_enabled=bool(recipient.dm_enabled),
+        peer_is_online=peer_is_online,
+        peer_last_read_at=peer_member.last_read_at,
         latest_message=(
             _serialize_message(latest_msg) if latest_msg is not None else None
         ),
@@ -977,6 +1006,14 @@ async def mark_conversation_read(
     now = datetime.now(timezone.utc)
     member.last_read_at = now
     await db.commit()
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "conversation_read",
+            "conversation_id": str(conversation_id),
+            "user_id": str(current_user.id),
+            "last_read_at": now.isoformat(),
+        }
+    )
     return ReadReceiptOut(conversation_id=conversation_id, last_read_at=now)
 
 
@@ -1132,6 +1169,35 @@ async def send_message(
             reply_to_id=body.reply_to_id,
             created_at=datetime.now(timezone.utc),
         )
+
+    # Mark delivered immediately if any recipient is currently online or has a registered push token
+    other_member_ids = list(
+        (
+            await db.execute(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conv.id,
+                    ConversationMember.user_id != current_user.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if other_member_ids:
+        online_recipients = await chat_realtime_manager.get_online_user_ids(
+            other_member_ids
+        )
+        has_push_token = False
+        if not online_recipients:
+            has_push_token = (
+                await db.execute(
+                    select(UserPushToken.id)
+                    .where(UserPushToken.user_id.in_(other_member_ids))
+                    .limit(1)
+                )
+            ).scalar_one_or_none() is not None
+        if online_recipients or has_push_token:
+            msg.delivered_at = datetime.now(timezone.utc)
 
     # Insert-first into PostgreSQL before publishing to Pub/Sub
     db.add(msg)

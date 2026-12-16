@@ -58,6 +58,7 @@ export interface ChatMessage {
   reply_to_id: string | null;
   deleted_at?: string | null;
   deleted_by?: string | null;
+  delivered_at?: string | null;
   created_at: string;
 }
 
@@ -79,6 +80,8 @@ export interface ConversationItem {
   peer_user_id?: string | null;
   peer_account_type?: "student" | "faculty" | null;
   peer_dm_enabled?: boolean;
+  peer_is_online?: boolean;
+  peer_last_read_at?: string | null;
   latest_message: ChatMessage | null;
 }
 
@@ -151,4 +154,16 @@ export type ChatRealtimeEvent =
       conversation_id?: string;
       user_id: string;
       dm_enabled: boolean;
+    }
+  | {
+      type: "presence_update";
+      conversation_id?: string;
+      user_id: string;
+      is_online: boolean;
+    }
+  | {
+      type: "conversation_read";
+      conversation_id: string;
+      user_id: string;
+      last_read_at: string;
     };

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import authenticate_jwt_token
 from app.config import settings
 from app.database import AsyncSessionLocal, get_db
-from app.models import ConversationMember
+from app.models import Conversation, ConversationMember
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,7 @@ class ChatRealtimeManager:
         self._redis: redis.Redis | None = None
         self._listener_task: asyncio.Task[None] | None = None
         self._user_sockets: dict[UUID, set[WebSocket]] = {}
+        self._user_dm_conversations: dict[UUID, set[UUID]] = {}
         self._socket_conversations: dict[WebSocket, set[UUID]] = {}
         self._conversation_sockets: dict[UUID, set[WebSocket]] = {}
         self._last_presence_refresh: dict[UUID, float] = {}
@@ -44,6 +45,34 @@ class ChatRealtimeManager:
 
     def is_user_connected(self, user_id: UUID) -> bool:
         return bool(self._user_sockets.get(user_id))
+
+    async def is_user_online(self, user_id: UUID) -> bool:
+        if self.is_user_connected(user_id):
+            return True
+        if self._redis is not None:
+            try:
+                return bool(await self._redis.exists(f"online:{user_id}"))
+            except Exception as exc:
+                logger.warning("Failed to check Redis presence: %s", exc)
+        return False
+
+    async def get_online_user_ids(self, user_ids: list[UUID]) -> set[UUID]:
+        if not user_ids:
+            return set()
+        online: set[UUID] = {
+            uid for uid in user_ids if self.is_user_connected(uid)
+        }
+        remaining = [uid for uid in user_ids if uid not in online]
+        if remaining and self._redis is not None:
+            try:
+                keys = [f"online:{uid}" for uid in remaining]
+                values = await self._redis.mget(keys)
+                for uid, val in zip(remaining, values):
+                    if val is not None:
+                        online.add(uid)
+            except Exception as exc:
+                logger.warning("Failed to batch-check Redis presence: %s", exc)
+        return online
 
     async def check_rate_limit(
         self, key: str, limit: int, window_seconds: int
@@ -146,12 +175,17 @@ class ChatRealtimeManager:
         websocket: WebSocket,
         user_id: UUID,
         conversation_ids: list[UUID],
-    ) -> None:
+        dm_conversation_ids: list[UUID] | None = None,
+    ) -> bool:
+        was_connected = bool(self._user_sockets.get(user_id))
         self._user_sockets.setdefault(user_id, set()).add(websocket)
+        if dm_conversation_ids is not None:
+            self._user_dm_conversations[user_id] = set(dm_conversation_ids)
         conv_set = set(conversation_ids)
         self._socket_conversations[websocket] = conv_set
         for conv_id in conv_set:
             self._conversation_sockets.setdefault(conv_id, set()).add(websocket)
+        return not was_connected
 
     def disconnect(self, websocket: WebSocket, user_id: UUID) -> bool:
         user_now_offline = False
@@ -190,11 +224,29 @@ class ChatRealtimeManager:
         )
 
     def register_user_in_conversation(
-        self, user_id: UUID, conversation_id: UUID
+        self, user_id: UUID, conversation_id: UUID, *, is_dm: bool = False
     ) -> None:
         """Attach a newly created conversation to any active sockets of a member."""
+        if is_dm:
+            self._user_dm_conversations.setdefault(user_id, set()).add(
+                conversation_id
+            )
         for ws in list(self._user_sockets.get(user_id, set())):
             self.join_conversation(ws, conversation_id)
+
+    async def broadcast_presence_to_dm_peers(
+        self, user_id: UUID, is_online: bool
+    ) -> None:
+        dm_conv_ids = list(self._user_dm_conversations.get(user_id, set()))
+        for conv_id in dm_conv_ids:
+            await self.publish_event(
+                {
+                    "type": "presence_update",
+                    "conversation_id": str(conv_id),
+                    "user_id": str(user_id),
+                    "is_online": is_online,
+                }
+            )
 
     async def refresh_presence(self, user_id: UUID) -> bool:
         """Set online:{user_id} with 90s TTL at most once every 60s per user."""
@@ -267,7 +319,14 @@ class ChatRealtimeManager:
         event_type = event.get("type")
         sender_id_str = (
             str(event.get("user_id"))
-            if event_type in ("typing", "user_dm_status") and event.get("user_id")
+            if event_type
+            in (
+                "typing",
+                "user_dm_status",
+                "presence_update",
+                "conversation_read",
+            )
+            and event.get("user_id")
             else None
         )
         sender_sockets = (
@@ -328,15 +387,32 @@ async def chat_websocket(
             await websocket.close(code=4001)
             return
 
-        stmt = select(ConversationMember.conversation_id).where(
-            ConversationMember.user_id == user.id
+        stmt = (
+            select(ConversationMember.conversation_id, Conversation.type)
+            .join(
+                Conversation,
+                Conversation.id == ConversationMember.conversation_id,
+            )
+            .where(ConversationMember.user_id == user.id)
         )
-        res = await db.execute(stmt)
-        conversation_ids = list(res.scalars().all())
+        rows = (await db.execute(stmt)).all()
+        conversation_ids = [cid for cid, _ in rows]
+        dm_conversation_ids = [
+            cid for cid, ctype in rows if ctype == "dm"
+        ]
 
     await websocket.accept()
-    chat_realtime_manager.connect(websocket, user.id, conversation_ids)
+    became_online = chat_realtime_manager.connect(
+        websocket,
+        user.id,
+        conversation_ids,
+        dm_conversation_ids=dm_conversation_ids,
+    )
     await chat_realtime_manager.refresh_presence(user.id)
+    if became_online:
+        await chat_realtime_manager.broadcast_presence_to_dm_peers(
+            user.id, True
+        )
 
     try:
         while True:
@@ -391,3 +467,7 @@ async def chat_websocket(
         is_now_offline = chat_realtime_manager.disconnect(websocket, user.id)
         if is_now_offline:
             await chat_realtime_manager.clear_presence(user.id)
+            await chat_realtime_manager.broadcast_presence_to_dm_peers(
+                user.id, False
+            )
+            chat_realtime_manager._user_dm_conversations.pop(user.id, None)

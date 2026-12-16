@@ -165,6 +165,7 @@ async def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages (conversation_id, created_at DESC);",
                 "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;",
                 "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by UUID NULL REFERENCES users(id);",
+                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ NULL;",
                 """
                 CREATE TABLE IF NOT EXISTS message_hidden_for (
                     message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

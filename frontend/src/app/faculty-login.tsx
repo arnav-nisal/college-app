@@ -11,14 +11,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import {
-  GoogleSignin,
-  isErrorWithCode,
-  statusCodes,
-} from "@react-native-google-signin/google-signin";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
+import {
+  GOOGLE_STATUS_CODES,
+  isGoogleSignInError,
+  signInWithGoogleNative,
+} from "../services/googleSignin";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 const IS_DEMO_ENABLED =
@@ -43,20 +43,9 @@ export default function FacultyLoginScreen() {
 
     try {
       if (Platform.OS !== "web") {
-        await GoogleSignin.hasPlayServices({
-          showPlayServicesUpdateDialog: true,
+        const idToken = await signInWithGoogleNative({
+          forceAccountPicker: true,
         });
-
-        try {
-          await GoogleSignin.signOut();
-        } catch {
-          // Ignore
-        }
-
-        const response = await GoogleSignin.signIn();
-        const idToken =
-          response.data?.idToken ||
-          (response as unknown as { idToken?: string }).idToken;
 
         if (!idToken) {
           throw new Error("Could not retrieve Google ID Token.");
@@ -69,15 +58,15 @@ export default function FacultyLoginScreen() {
         );
       }
     } catch (err: unknown) {
-      if (isErrorWithCode(err)) {
-        if (err.code === statusCodes.SIGN_IN_CANCELLED) {
+      if (isGoogleSignInError(err)) {
+        if (err.code === GOOGLE_STATUS_CODES.SIGN_IN_CANCELLED) {
           return;
         }
-        if (err.code === statusCodes.IN_PROGRESS) {
+        if (err.code === GOOGLE_STATUS_CODES.IN_PROGRESS) {
           setErrorMessage("Sign-in is already in progress.");
           return;
         }
-        if (err.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+        if (err.code === GOOGLE_STATUS_CODES.PLAY_SERVICES_NOT_AVAILABLE) {
           setErrorMessage(
             "Google Play Services is not available or outdated on this device."
           );

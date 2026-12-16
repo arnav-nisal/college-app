@@ -57,6 +57,8 @@ function formatMsgTime(iso: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+export type DeliveryStatus = "sending" | "sent" | "delivered" | "read";
+
 interface MessageBubbleProps {
   item: ChatMessage;
   isMine: boolean;
@@ -64,6 +66,7 @@ interface MessageBubbleProps {
   parentIsMine: boolean;
   hasParent: boolean;
   swipeEnabled: boolean;
+  deliveryStatus?: DeliveryStatus | null;
   onLongPress: (msg: ChatMessage) => void;
   onSwipeReply: (msg: ChatMessage) => void;
 }
@@ -75,6 +78,7 @@ const MessageBubble = React.memo(function MessageBubble({
   parentIsMine,
   hasParent,
   swipeEnabled,
+  deliveryStatus,
   onLongPress,
   onSwipeReply,
 }: MessageBubbleProps) {
@@ -164,6 +168,19 @@ const MessageBubble = React.memo(function MessageBubble({
           <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
             {formatMsgTime(item.created_at)}
           </Text>
+          {isMine && !isDeleted && deliveryStatus && (
+            <Ionicons
+              name={
+                deliveryStatus === "sending"
+                  ? "time-outline"
+                  : deliveryStatus === "sent"
+                    ? "checkmark"
+                    : "checkmark-done"
+              }
+              size={13}
+              color={deliveryStatus === "read" ? "#38BDF8" : "#94A3B8"}
+            />
+          )}
         </View>
       </View>
     </Pressable>
@@ -201,6 +218,8 @@ export default function ChatThreadScreen() {
     peer_role?: string;
     peer_account_type?: string;
     peer_dm_enabled?: string;
+    peer_is_online?: string;
+    peer_last_read_at?: string;
   }>();
 
   const conversationId = String(params.id || "");
@@ -226,6 +245,12 @@ export default function ChatThreadScreen() {
   );
   const [peerDmEnabled, setPeerDmEnabled] = useState<boolean>(
     params.peer_dm_enabled !== "0"
+  );
+  const [peerIsOnline, setPeerIsOnline] = useState<boolean>(
+    params.peer_is_online === "1"
+  );
+  const [peerLastReadAt, setPeerLastReadAt] = useState<string | null>(
+    params.peer_last_read_at || null
   );
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -304,6 +329,12 @@ export default function ChatThreadScreen() {
         } else if (match.peer?.dm_enabled !== undefined) {
           setPeerDmEnabled(match.peer.dm_enabled);
         }
+        if (match.peer_is_online !== undefined) {
+          setPeerIsOnline(Boolean(match.peer_is_online));
+        }
+        if (match.peer_last_read_at !== undefined) {
+          setPeerLastReadAt(match.peer_last_read_at ?? null);
+        }
       }
 
       if ((match?.type ?? convType) === "dm") {
@@ -317,6 +348,12 @@ export default function ChatThreadScreen() {
             }
             if (live.peer_dm_enabled !== undefined) {
               setPeerDmEnabled(live.peer_dm_enabled);
+            }
+            if (live.peer_is_online !== undefined) {
+              setPeerIsOnline(Boolean(live.peer_is_online));
+            }
+            if (live.peer_last_read_at !== undefined) {
+              setPeerLastReadAt(live.peer_last_read_at ?? null);
             }
           }
         } catch {
@@ -469,6 +506,12 @@ export default function ChatThreadScreen() {
               if (live.peer_dm_enabled !== undefined) {
                 setPeerDmEnabled(live.peer_dm_enabled);
               }
+              if (live.peer_is_online !== undefined) {
+                setPeerIsOnline(Boolean(live.peer_is_online));
+              }
+              if (live.peer_last_read_at !== undefined) {
+                setPeerLastReadAt(live.peer_last_read_at ?? null);
+              }
             }
           }
         } catch {
@@ -489,6 +532,25 @@ export default function ChatThreadScreen() {
             setReplyTo(null);
           }
         }
+        return;
+      }
+
+      if (event.type === "presence_update") {
+        if (
+          event.conversation_id === conversationId ||
+          (peerId && event.user_id === peerId)
+        ) {
+          setPeerIsOnline(event.is_online);
+        }
+        return;
+      }
+
+      if (
+        event.type === "conversation_read" &&
+        event.conversation_id === conversationId &&
+        event.user_id !== user?.id
+      ) {
+        setPeerLastReadAt(event.last_read_at);
       }
     });
 
@@ -498,6 +560,18 @@ export default function ChatThreadScreen() {
         setPeerDmEnabled(event.dm_enabled);
         if (!event.dm_enabled) {
           setReplyTo(null);
+        }
+        return;
+      }
+
+      if (event.type === "presence_update") {
+        setPeerIsOnline(event.is_online);
+        return;
+      }
+
+      if (event.type === "conversation_read") {
+        if (event.user_id !== user?.id) {
+          setPeerLastReadAt(event.last_read_at);
         }
         return;
       }
@@ -833,6 +907,22 @@ export default function ChatThreadScreen() {
         ? messagesById.get(item.reply_to_id)
         : undefined;
 
+      let deliveryStatus: DeliveryStatus | null = null;
+      if (isMine && !item.deleted_at) {
+        if (
+          convType === "dm" &&
+          peerLastReadAt &&
+          new Date(item.created_at).getTime() <=
+            new Date(peerLastReadAt).getTime()
+        ) {
+          deliveryStatus = "read";
+        } else if (item.delivered_at) {
+          deliveryStatus = "delivered";
+        } else {
+          deliveryStatus = "sent";
+        }
+      }
+
       return (
         <MessageBubble
           item={item}
@@ -845,6 +935,7 @@ export default function ChatThreadScreen() {
               : (parentMsg?.body ?? null)
           }
           swipeEnabled={!isBroadcastReadOnly && !isStudentDmDisabled}
+          deliveryStatus={deliveryStatus}
           onLongPress={handleLongPressMessage}
           onSwipeReply={handleSwipeToReply}
         />
@@ -852,6 +943,8 @@ export default function ChatThreadScreen() {
     },
     [
       user?.id,
+      convType,
+      peerLastReadAt,
       messagesById,
       isBroadcastReadOnly,
       isStudentDmDisabled,
@@ -877,16 +970,31 @@ export default function ChatThreadScreen() {
             {title}
           </Text>
           <View style={styles.headerSubRow}>
-            {isE2ee && (
-              <Ionicons name="shield-checkmark" size={12} color="#10B981" />
+            {typingName ? (
+              <Text style={[styles.headerSubtitle, styles.headerSubtitleTyping]}>
+                {convType === "dm" ? "Typing..." : `${typingName} is typing...`}
+              </Text>
+            ) : convType === "dm" && peerIsOnline ? (
+              <>
+                <View style={styles.headerOnlineDot} />
+                <Text style={[styles.headerSubtitle, styles.headerSubtitleOnline]}>
+                  Online
+                </Text>
+              </>
+            ) : (
+              <>
+                {isE2ee && (
+                  <Ionicons name="shield-checkmark" size={12} color="#10B981" />
+                )}
+                <Text style={styles.headerSubtitle}>
+                  {isE2ee
+                    ? "End-to-End Encrypted"
+                    : convType === "broadcast"
+                      ? "Broadcast Channel"
+                      : "Group Chat"}
+                </Text>
+              </>
             )}
-            <Text style={styles.headerSubtitle}>
-              {isE2ee
-                ? "End-to-End Encrypted"
-                : convType === "broadcast"
-                  ? "Broadcast Channel"
-                  : "Group Chat"}
-            </Text>
           </View>
         </View>
 
@@ -1217,6 +1325,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: "#94A3B8",
     fontWeight: "500",
+  },
+  headerOnlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: "#10B981",
+  },
+  headerSubtitleOnline: {
+    color: "#10B981",
+    fontWeight: "600",
+  },
+  headerSubtitleTyping: {
+    color: "#38BDF8",
   },
   errorBanner: {
     flexDirection: "row",

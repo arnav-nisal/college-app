@@ -10,6 +10,8 @@ import {
 import {
   markCachedMessageDeleted,
   updatePeerDmStatusInCache,
+  updatePeerLastReadAtInCache,
+  updatePeerOnlineStatusInCache,
   upsertMessages,
 } from "./chatDb";
 import type { ChatMessage, ChatRealtimeEvent } from "../types/chat";
@@ -316,6 +318,41 @@ class ChatSocketManager {
           for (const listener of convSubs) {
             listener(parsed);
           }
+        }
+      }
+      for (const listener of this.listeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
+    if (parsed.type === "presence_update" && parsed.user_id) {
+      await updatePeerOnlineStatusInCache(parsed.user_id, parsed.is_online);
+      if (parsed.conversation_id) {
+        const convSubs = this.conversationListeners.get(parsed.conversation_id);
+        if (convSubs) {
+          for (const listener of convSubs) {
+            listener(parsed);
+          }
+        }
+      }
+      for (const listener of this.listeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
+    if (parsed.type === "conversation_read" && parsed.conversation_id) {
+      if (parsed.user_id && parsed.user_id !== this.userId) {
+        await updatePeerLastReadAtInCache(
+          parsed.conversation_id,
+          parsed.last_read_at
+        );
+      }
+      const convSubs = this.conversationListeners.get(parsed.conversation_id);
+      if (convSubs) {
+        for (const listener of convSubs) {
+          listener(parsed);
         }
       }
       for (const listener of this.listeners) {

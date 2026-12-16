@@ -79,15 +79,18 @@ function getConversationPreview(conv: ConversationItem): string {
 interface ConversationRowProps {
   conv: ConversationItem;
   showDmDisabledBadge: boolean;
+  latestTickStatus: "sent" | "delivered" | "read" | null;
   onPress: (conv: ConversationItem) => void;
 }
 
 const ConversationRow = React.memo(function ConversationRow({
   conv,
   showDmDisabledBadge,
+  latestTickStatus,
   onPress,
 }: ConversationRowProps) {
   const isBroadcast = conv.type === "broadcast";
+  const isOnlineDm = conv.type === "dm" && Boolean(conv.peer_is_online);
   const displayTitle = conv.peer?.full_name || conv.title || "Conversation";
   const timestamp = formatConversationTime(
     conv.latest_message?.created_at || conv.created_at
@@ -121,6 +124,7 @@ const ConversationRow = React.memo(function ConversationRow({
             isBroadcast ? "#F59E0B" : conv.is_e2ee ? "#10B981" : "#38BDF8"
           }
         />
+        {isOnlineDm && <View style={styles.onlineDot} />}
       </View>
 
       <View style={styles.convBody}>
@@ -145,15 +149,28 @@ const ConversationRow = React.memo(function ConversationRow({
         </View>
 
         <View style={styles.convBottomRow}>
-          <Text
-            style={[
-              styles.convPreview,
-              conv.unread_count > 0 && styles.convPreviewUnread,
-            ]}
-            numberOfLines={1}
-          >
-            {getConversationPreview(conv)}
-          </Text>
+          <View style={styles.convPreviewWrap}>
+            {latestTickStatus && (
+              <Ionicons
+                name={
+                  latestTickStatus === "sent" ? "checkmark" : "checkmark-done"
+                }
+                size={14}
+                color={
+                  latestTickStatus === "read" ? "#38BDF8" : Colors.textMuted
+                }
+              />
+            )}
+            <Text
+              style={[
+                styles.convPreview,
+                conv.unread_count > 0 && styles.convPreviewUnread,
+              ]}
+              numberOfLines={1}
+            >
+              {getConversationPreview(conv)}
+            </Text>
+          </View>
           {showDmDisabledBadge && (
             <View style={styles.dmDisabledPill}>
               <Text style={styles.dmDisabledPillText}>DMs disabled</Text>
@@ -361,6 +378,36 @@ export default function MessagesScreen() {
         return;
       }
 
+      if (event.type === "presence_update") {
+        setDms((prev) =>
+          prev.map((c) => {
+            if ((c.peer_user_id ?? c.peer?.id) !== event.user_id) return c;
+            return {
+              ...c,
+              peer_is_online: event.is_online,
+            };
+          })
+        );
+        return;
+      }
+
+      if (event.type === "conversation_read") {
+        const applyRead = (prev: ConversationItem[]) =>
+          prev.map((c) => {
+            if (c.id !== event.conversation_id) return c;
+            if (event.user_id === user?.id) {
+              return { ...c, unread_count: 0 };
+            }
+            return {
+              ...c,
+              peer_last_read_at: event.last_read_at,
+            };
+          });
+        setDms(applyRead);
+        setGroups(applyRead);
+        return;
+      }
+
       if (event.type === "message_deleted") {
         const markDeletedInList = (prev: ConversationItem[]) =>
           prev.map((c) => {
@@ -540,6 +587,8 @@ export default function MessagesScreen() {
               : "student"),
           peer_dm_enabled:
             (conv.peer_dm_enabled ?? conv.peer?.dm_enabled ?? true) ? "1" : "0",
+          peer_is_online: conv.peer_is_online ? "1" : "0",
+          peer_last_read_at: conv.peer_last_read_at || "",
         },
       });
     },
@@ -628,17 +677,36 @@ export default function MessagesScreen() {
         (item.peer?.role !== undefined && item.peer.role !== "student");
       const peerDmDisabled =
         item.peer_dm_enabled === false || item.peer?.dm_enabled === false;
+
+      let latestTickStatus: "sent" | "delivered" | "read" | null = null;
+      const latest = item.latest_message;
+      if (latest && !latest.deleted_at && latest.sender_id === user?.id) {
+        if (
+          item.type === "dm" &&
+          item.peer_last_read_at &&
+          new Date(latest.created_at).getTime() <=
+            new Date(item.peer_last_read_at).getTime()
+        ) {
+          latestTickStatus = "read";
+        } else if (latest.delivered_at) {
+          latestTickStatus = "delivered";
+        } else {
+          latestTickStatus = "sent";
+        }
+      }
+
       return (
         <ConversationRow
           conv={item}
           showDmDisabledBadge={Boolean(
             isStudentUser && item.type === "dm" && isFacultyPeer && peerDmDisabled
           )}
+          latestTickStatus={latestTickStatus}
           onPress={navigateToConversation}
         />
       );
     },
-    [isStudentUser, navigateToConversation]
+    [isStudentUser, user?.id, navigateToConversation]
   );
 
   const handleRefresh = useCallback(() => {
@@ -1488,6 +1556,17 @@ const styles = StyleSheet.create({
   dmIconBox: {
     backgroundColor: Colors.emeraldSoft,
   },
+  onlineDot: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: "#10B981",
+    borderWidth: 2,
+    borderColor: Colors.card,
+  },
   convBody: {
     flex: 1,
     gap: 4,
@@ -1520,6 +1599,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+  },
+  convPreviewWrap: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
   },
   convPreview: {
     flex: 1,

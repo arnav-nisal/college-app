@@ -1304,4 +1304,119 @@ async def test_existing_dm_blocked_when_faculty_disables_student_dms(
     assert ok2.status_code == 201
 
 
+@pytest.mark.asyncio
+async def test_presence_delivered_at_and_read_receipt_broadcasts(
+    client, test_db, monkeypatch
+):
+    """Verify delivered_at, peer_is_online, peer_last_read_at, and conversation_read broadcast."""
+    async def noop_push(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", noop_push)
+
+    alice, h_alice = await _create_user(
+        test_db, email="2024430@despu.edu.in", full_name="Alice Receipt"
+    )
+    bob, h_bob = await _create_user(
+        test_db, email="2024431@despu.edu.in", full_name="Bob Receipt"
+    )
+
+    dm_res = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(bob.id)},
+        headers=h_alice,
+    )
+    assert dm_res.status_code == 200
+    dm_data = dm_res.json()
+    conv_id = dm_data["id"]
+    assert dm_data["peer_is_online"] is False
+    assert dm_data["peer_last_read_at"] is not None
+
+    msg_payload = {
+        "body_ciphertext": "Y2lwaGVydGV4dA==",
+        "wrapped_msg_key": "d3JhcA==",
+        "key_nonce": "a24=",
+        "body_nonce": "Ym4=",
+        "franking_tag": "tag123",
+    }
+
+    # 1. Offline & no push token -> delivered_at is None
+    m1 = (
+        await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json=msg_payload,
+            headers=h_alice,
+        )
+    ).json()
+    assert m1["delivered_at"] is None
+
+    # 2. Bob registers push token -> delivered_at is populated immediately
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[bob-receipt-1]", "platform": "android"},
+        headers=h_bob,
+    )
+    m2 = (
+        await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json=msg_payload,
+            headers=h_alice,
+        )
+    ).json()
+    assert m2["delivered_at"] is not None
+
+    # 3. Bob connects online -> peer_is_online=True in Alice's DM list & delivered_at set even without push token
+    await client.delete("/chat/push-token", headers=h_bob)
+    bob_ws = object()
+    chat_realtime_manager.connect(bob_ws, bob.id, [UUID(conv_id)])  # type: ignore[arg-type]
+
+    alice_inbox = (
+        await client.get("/chat/conversations?tab=dms", headers=h_alice)
+    ).json()
+    assert alice_inbox["conversations"][0]["peer_is_online"] is True
+
+    m3 = (
+        await client.post(
+            f"/chat/conversations/{conv_id}/messages",
+            json=msg_payload,
+            headers=h_alice,
+        )
+    ).json()
+    assert m3["delivered_at"] is not None
+
+    chat_realtime_manager.disconnect(bob_ws, bob.id)  # type: ignore[arg-type]
+    alice_inbox_after = (
+        await client.get("/chat/conversations?tab=dms", headers=h_alice)
+    ).json()
+    assert alice_inbox_after["conversations"][0]["peer_is_online"] is False
+
+    # 4. Bob marks conversation read -> broadcasts conversation_read & updates Alice's peer_last_read_at
+    published: list[dict] = []
+
+    async def capture_publish(event: dict) -> None:
+        published.append(event)
+
+    monkeypatch.setattr(chat_realtime_manager, "publish_event", capture_publish)
+
+    read_res = await client.post(
+        f"/chat/conversations/{conv_id}/read", headers=h_bob
+    )
+    assert read_res.status_code == 200
+    read_at = read_res.json()["last_read_at"]
+    assert any(
+        ev.get("type") == "conversation_read"
+        and ev.get("conversation_id") == conv_id
+        and ev.get("user_id") == str(bob.id)
+        and ev.get("last_read_at") is not None
+        and datetime.fromisoformat(ev["last_read_at"]) == datetime.fromisoformat(read_at)
+        for ev in published
+    )
+
+    alice_inbox_read = (
+        await client.get("/chat/conversations?tab=dms", headers=h_alice)
+    ).json()
+    assert alice_inbox_read["conversations"][0]["peer_last_read_at"] is not None
+
+
+
 
