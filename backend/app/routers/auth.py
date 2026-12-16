@@ -29,8 +29,15 @@ async def google_auth(
 ):
     id_info = verify_google_id_token(body.id_token)
 
-    google_sub = str(id_info.get("sub"))
-    email = (id_info.get("email") or "").lower()
+    raw_sub = id_info.get("sub")
+    raw_email = id_info.get("email")
+    if not raw_sub or not raw_email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token missing required subject or email claims",
+        )
+    google_sub = str(raw_sub)
+    email = str(raw_email).lower()
     full_name = id_info.get("name") or email.split("@")[0]
     avatar_url = id_info.get("picture")
 

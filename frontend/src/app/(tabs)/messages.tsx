@@ -17,7 +17,14 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import Animated, {
+  FadeInDown,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
+import { ScalePressable } from "../../components/Motion";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
@@ -78,11 +85,13 @@ function getConversationPreview(conv: ConversationItem): string {
 
 interface ConversationRowProps {
   conv: ConversationItem;
+  index: number;
   onPress: (conv: ConversationItem) => void;
 }
 
 const ConversationRow = React.memo(function ConversationRow({
   conv,
+  index,
   onPress,
 }: ConversationRowProps) {
   const isBroadcast = conv.type === "broadcast";
@@ -91,9 +100,10 @@ const ConversationRow = React.memo(function ConversationRow({
     conv.latest_message?.created_at || conv.created_at
   );
 
-  return (
-    <Pressable
-      style={({ pressed }) => [styles.convCard, pressed && styles.pressed]}
+  const rowBody = (
+    <ScalePressable
+      style={styles.convCard}
+      pressedScale={0.985}
       onPress={() => onPress(conv)}
     >
       <View
@@ -161,8 +171,17 @@ const ConversationRow = React.memo(function ConversationRow({
           )}
         </View>
       </View>
-    </Pressable>
+    </ScalePressable>
   );
+
+  if (index < 8) {
+    return (
+      <Animated.View entering={FadeInDown.delay(index * 30).duration(220)}>
+        {rowBody}
+      </Animated.View>
+    );
+  }
+  return rowBody;
 });
 
 export default function MessagesScreen() {
@@ -203,6 +222,22 @@ export default function MessagesScreen() {
   );
   const [composeError, setComposeError] = useState<string | null>(null);
   const [composeSubmitting, setComposeSubmitting] = useState(false);
+
+  const [segmentWidth, setSegmentWidth] = useState(0);
+  const pillTranslateX = useSharedValue(0);
+
+  useEffect(() => {
+    if (segmentWidth <= 0) return;
+    const pillW = (segmentWidth - 12) / 2;
+    pillTranslateX.value = withSpring(
+      activeTab === "groups" ? 0 : pillW + 4,
+      { damping: 18, stiffness: 220 }
+    );
+  }, [activeTab, segmentWidth, pillTranslateX]);
+
+  const activePillStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: pillTranslateX.value }],
+  }));
 
   const searchRequestSeq = useRef(0);
 
@@ -375,13 +410,18 @@ export default function MessagesScreen() {
           return prev;
         }
         const existing = prev[idx];
+        const isDuplicateLatest = existing.latest_message?.id === incoming.id;
         const isFromOther = incoming.sender_id !== user?.id;
         const updated: ConversationItem = {
           ...existing,
-          unread_count: isFromOther
-            ? existing.unread_count + 1
-            : existing.unread_count,
-          latest_message: incoming,
+          unread_count:
+            isFromOther && !isDuplicateLatest
+              ? existing.unread_count + 1
+              : existing.unread_count,
+          latest_message: {
+            ...incoming,
+            body: incoming.body ?? existing.latest_message?.body ?? null,
+          },
         };
         const next = [updated, ...prev.filter((_, i) => i !== idx)];
         void upsertConversations(targetTab, next);
@@ -585,8 +625,12 @@ export default function MessagesScreen() {
   const convKeyExtractor = useCallback((item: ConversationItem) => item.id, []);
 
   const renderConversationRow = useCallback(
-    ({ item }: { item: ConversationItem }) => (
-      <ConversationRow conv={item} onPress={navigateToConversation} />
+    ({ item, index }: { item: ConversationItem; index: number }) => (
+      <ConversationRow
+        conv={item}
+        index={index}
+        onPress={navigateToConversation}
+      />
     ),
     [navigateToConversation]
   );
@@ -661,12 +705,21 @@ export default function MessagesScreen() {
       </View>
 
       {/* Top Segmented Control */}
-      <View style={styles.segmentedWrapper}>
+      <View
+        style={styles.segmentedWrapper}
+        onLayout={(e) => setSegmentWidth(e.nativeEvent.layout.width)}
+      >
+        {segmentWidth > 0 && (
+          <Animated.View
+            style={[
+              styles.segmentActivePill,
+              { width: (segmentWidth - 12) / 2 },
+              activePillStyle,
+            ]}
+          />
+        )}
         <Pressable
-          style={[
-            styles.segmentButton,
-            activeTab === "groups" && styles.segmentButtonActive,
-          ]}
+          style={styles.segmentButton}
           onPress={() => setActiveTab("groups")}
         >
           <Ionicons
@@ -685,10 +738,7 @@ export default function MessagesScreen() {
         </Pressable>
 
         <Pressable
-          style={[
-            styles.segmentButton,
-            activeTab === "dms" && styles.segmentButtonActive,
-          ]}
+          style={styles.segmentButton}
           onPress={() => {
             setActiveTab("dms");
             void checkAndPromptE2EE();
@@ -1278,6 +1328,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     gap: 4,
+    position: "relative",
+  },
+  segmentActivePill: {
+    position: "absolute",
+    top: 4,
+    bottom: 4,
+    left: 4,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.primary,
+    ...CardElevation,
   },
   segmentButton: {
     flex: 1,
@@ -1287,9 +1347,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 9,
     borderRadius: Radii.sm,
-  },
-  segmentButtonActive: {
-    backgroundColor: Colors.primary,
+    zIndex: 1,
   },
   segmentText: {
     fontSize: 12,

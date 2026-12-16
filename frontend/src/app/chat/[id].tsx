@@ -18,7 +18,14 @@ import * as Haptics from "expo-haptics";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
+import Animated, {
+  FadeInDown,
+  FadeInUp,
+  FadeOutDown,
+  LinearTransition,
+} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
+import { ScalePressable, TypingDots } from "../../components/Motion";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
@@ -58,6 +65,7 @@ function formatMsgTime(iso: string): string {
 interface MessageBubbleProps {
   item: ChatMessage;
   isMine: boolean;
+  isNewArrival: boolean;
   parentBody: string | null;
   parentIsMine: boolean;
   hasParent: boolean;
@@ -69,6 +77,7 @@ interface MessageBubbleProps {
 const MessageBubble = React.memo(function MessageBubble({
   item,
   isMine,
+  isNewArrival,
   parentBody,
   parentIsMine,
   hasParent,
@@ -168,10 +177,16 @@ const MessageBubble = React.memo(function MessageBubble({
   );
 
   if (!swipeEnabled || isDeleted) {
-    return bubbleContent;
+    return isNewArrival ? (
+      <Animated.View entering={FadeInUp.duration(180)}>
+        {bubbleContent}
+      </Animated.View>
+    ) : (
+      bubbleContent
+    );
   }
 
-  return (
+  const swipeable = (
     <ReanimatedSwipeable
       ref={swipeableRef}
       friction={2}
@@ -182,6 +197,12 @@ const MessageBubble = React.memo(function MessageBubble({
     >
       {bubbleContent}
     </ReanimatedSwipeable>
+  );
+
+  return isNewArrival ? (
+    <Animated.View entering={FadeInUp.duration(180)}>{swipeable}</Animated.View>
+  ) : (
+    swipeable
   );
 });
 
@@ -224,6 +245,7 @@ export default function ChatThreadScreen() {
   const composerInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(
     null
   );
+  const [newMessageIds, setNewMessageIds] = useState<Record<string, true>>({});
 
   // Reply, Delete & Report states
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
@@ -447,6 +469,9 @@ export default function ChatThreadScreen() {
             peerId
           );
           await upsertMessages([decrypted]);
+          setNewMessageIds((prev) =>
+            prev[decrypted.id] ? prev : { ...prev, [decrypted.id]: true }
+          );
           setMessages((prev) => mergeMessagesDesc(prev, [decrypted]));
           if (decrypted.sender_id !== user?.id) {
             void markConversationRead(conversationId).catch(() => {});
@@ -561,6 +586,9 @@ export default function ChatThreadScreen() {
       }
 
       await upsertMessages([sent]);
+      setNewMessageIds((prev) =>
+        prev[sent.id] ? prev : { ...prev, [sent.id]: true }
+      );
       setMessages((prev) => mergeMessagesDesc(prev, [sent]));
       setDraft("");
       setReplyTo(null);
@@ -722,6 +750,7 @@ export default function ChatThreadScreen() {
         <MessageBubble
           item={item}
           isMine={isMine}
+          isNewArrival={Boolean(newMessageIds[item.id])}
           hasParent={Boolean(parentMsg)}
           parentIsMine={parentMsg?.sender_id === user?.id}
           parentBody={
@@ -738,6 +767,7 @@ export default function ChatThreadScreen() {
     [
       user?.id,
       messagesById,
+      newMessageIds,
       isBroadcastReadOnly,
       handleLongPressMessage,
       handleSwipeToReply,
@@ -843,13 +873,23 @@ export default function ChatThreadScreen() {
         )}
 
         {typingName && (
-          <View style={styles.typingBar}>
-            <Text style={styles.typingText}>{typingName} is typing...</Text>
-          </View>
+          <Animated.View
+            entering={FadeInDown.duration(160)}
+            exiting={FadeOutDown.duration(140)}
+            style={styles.typingBar}
+          >
+            <TypingDots />
+            <Text style={styles.typingText}>{typingName} is typing</Text>
+          </Animated.View>
         )}
 
         {replyTo && (
-          <View style={styles.replyPreviewBar}>
+          <Animated.View
+            entering={FadeInDown.duration(180)}
+            exiting={FadeOutDown.duration(150)}
+            layout={LinearTransition.duration(180)}
+            style={styles.replyPreviewBar}
+          >
             <View style={styles.replyPreviewContent}>
               <Text style={styles.replyPreviewTitle}>
                 Replying to {replyTo.sender_id === user?.id ? "yourself" : "message"}
@@ -861,7 +901,7 @@ export default function ChatThreadScreen() {
             <Pressable onPress={() => setReplyTo(null)} hitSlop={8}>
               <Ionicons name="close-circle" size={18} color="#94A3B8" />
             </Pressable>
-          </View>
+          </Animated.View>
         )}
 
         {isBroadcastReadOnly ? (
@@ -885,11 +925,12 @@ export default function ChatThreadScreen() {
               multiline
               maxLength={4000}
             />
-            <Pressable
-              style={({ pressed }) => [
+            <ScalePressable
+              haptic
+              pressedScale={0.92}
+              style={[
                 styles.sendButton,
                 (!draft.trim() || sending) && styles.sendButtonDisabled,
-                pressed && styles.pressed,
               ]}
               onPress={handleSend}
               disabled={!draft.trim() || sending}
@@ -899,7 +940,7 @@ export default function ChatThreadScreen() {
               ) : (
                 <Ionicons name="send" size={18} color="#0A0F1D" />
               )}
-            </Pressable>
+            </ScalePressable>
           </View>
         )}
       </KeyboardAvoidingView>
@@ -985,7 +1026,10 @@ export default function ChatThreadScreen() {
         animationType="slide"
         onRequestClose={() => setReportTarget(null)}
       >
-        <View style={styles.sheetOverlay}>
+        <KeyboardAvoidingView
+          style={styles.sheetOverlay}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
           <View style={styles.reportCard}>
             <Text style={styles.reportTitle}>Report Message</Text>
             <Text style={styles.reportSubtitle}>
@@ -1034,7 +1078,7 @@ export default function ChatThreadScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -1220,8 +1264,11 @@ const styles = StyleSheet.create({
     color: "#BAE6FD",
   },
   typingBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     paddingHorizontal: 16,
-    paddingVertical: 4,
+    paddingVertical: 5,
   },
   typingText: {
     fontSize: 12,

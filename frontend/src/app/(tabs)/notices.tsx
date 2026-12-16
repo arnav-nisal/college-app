@@ -1,8 +1,9 @@
 import React from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { FadeInView, ScalePressable } from "../../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function NoticesScreen() {
@@ -22,7 +23,7 @@ export default function NoticesScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.moduleCard}>
+        <FadeInView index={0} style={styles.moduleCard}>
           <View style={styles.moduleHeader}>
             <View style={styles.iconCircle}>
               <Ionicons
@@ -53,27 +54,30 @@ export default function NoticesScreen() {
               Targeted by school, department, and semester
             </Text>
           </View>
-        </View>
+        </FadeInView>
 
-        <Pressable
-          style={({ pressed }) => [styles.ctaCard, pressed && styles.pressed]}
-          onPress={() => router.push("/(tabs)/messages")}
-        >
-          <View style={styles.ctaIcon}>
-            <Ionicons name="chatbubbles" size={20} color={Colors.primary} />
-          </View>
-          <View style={styles.ctaTextGroup}>
-            <Text style={styles.ctaTitle}>Open Broadcast Channels</Text>
-            <Text style={styles.ctaSubtitle}>
-              Live official announcements are active today in Messages
-            </Text>
-          </View>
-          <Ionicons
-            name="chevron-forward"
-            size={18}
-            color={Colors.textMuted}
-          />
-        </Pressable>
+        <FadeInView index={1}>
+          <ScalePressable
+            haptic
+            style={styles.ctaCard}
+            onPress={() => router.push("/(tabs)/messages")}
+          >
+            <View style={styles.ctaIcon}>
+              <Ionicons name="chatbubbles" size={20} color={Colors.primary} />
+            </View>
+            <View style={styles.ctaTextGroup}>
+              <Text style={styles.ctaTitle}>Open Broadcast Channels</Text>
+              <Text style={styles.ctaSubtitle}>
+                Live official announcements are active today in Messages
+              </Text>
+            </View>
+            <Ionicons
+              name="chevron-forward"
+              size={18}
+              color={Colors.textMuted}
+            />
+          </ScalePressable>
+        </FadeInView>
       </ScrollView>
     </SafeAreaView>
   );

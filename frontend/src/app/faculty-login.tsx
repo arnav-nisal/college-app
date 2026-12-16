@@ -19,6 +19,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
+import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 const IS_DEMO_ENABLED =
@@ -114,11 +115,11 @@ export default function FacultyLoginScreen() {
     }
   };
 
-  const handleDemoLogin = async () => {
+  const handleDemoLogin = async (resetOnboarding: boolean) => {
     setIsDemoSubmitting(true);
     setErrorMessage(null);
     try {
-      await signInAsDemoFaculty(true);
+      await signInAsDemoFaculty(resetOnboarding);
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         setErrorMessage(err.message);
@@ -159,7 +160,7 @@ export default function FacultyLoginScreen() {
         </View>
 
         {/* Top Header & Emblem */}
-        <View style={styles.header}>
+        <FadeInView index={0} style={styles.header}>
           <View style={styles.emblemContainer}>
             <Ionicons name="briefcase" size={38} color={Colors.faculty} />
           </View>
@@ -175,7 +176,7 @@ export default function FacultyLoginScreen() {
               </View>
             ))}
           </View>
-        </View>
+        </FadeInView>
 
         {/* Dismissible Error Banner */}
         {errorMessage && (
@@ -193,7 +194,7 @@ export default function FacultyLoginScreen() {
         )}
 
         {/* Feature Highlights */}
-        <View style={styles.highlightsContainer}>
+        <FadeInView index={1} style={styles.highlightsContainer}>
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
               <Ionicons name="megaphone" size={18} color={Colors.faculty} />
@@ -237,14 +238,14 @@ export default function FacultyLoginScreen() {
               </Text>
             </View>
           </View>
-        </View>
+        </FadeInView>
 
         {/* Sign In Action Area */}
-        <View style={styles.actionSection}>
-          <Pressable
-            style={({ pressed }) => [
+        <FadeInView index={2} style={styles.actionSection}>
+          <ScalePressable
+            haptic
+            style={[
               styles.googleButton,
-              pressed && styles.buttonPressed,
               busy && styles.buttonDisabled,
             ]}
             onPress={handleGoogleSignIn}
@@ -264,36 +265,52 @@ export default function FacultyLoginScreen() {
                 </Text>
               </>
             )}
-          </Pressable>
+          </ScalePressable>
 
           {IS_DEMO_ENABLED && (
-            <Pressable
-              style={({ pressed }) => [
-                styles.demoButton,
-                pressed && styles.buttonPressed,
-                busy && styles.buttonDisabled,
-              ]}
-              onPress={handleDemoLogin}
-              disabled={busy}
-            >
-              {isDemoSubmitting ? (
-                <ActivityIndicator size="small" color={Colors.facultyLight} />
-              ) : (
-                <>
-                  <Ionicons
-                    name="flask-outline"
-                    size={18}
-                    color={Colors.facultyLight}
-                  />
-                  <Text style={styles.demoButtonText}>
-                    Test Faculty Login (Demo)
-                  </Text>
-                  <View style={styles.demoTag}>
-                    <Text style={styles.demoTagText}>DEMO</Text>
-                  </View>
-                </>
-              )}
-            </Pressable>
+            <>
+              <ScalePressable
+                haptic
+                style={[
+                  styles.demoButton,
+                  busy && styles.buttonDisabled,
+                ]}
+                onPress={() => void handleDemoLogin(false)}
+                disabled={busy}
+              >
+                {isDemoSubmitting ? (
+                  <ActivityIndicator size="small" color={Colors.facultyLight} />
+                ) : (
+                  <>
+                    <Ionicons
+                      name="flask-outline"
+                      size={18}
+                      color={Colors.facultyLight}
+                    />
+                    <Text style={styles.demoButtonText}>
+                      Test Faculty Login (Demo)
+                    </Text>
+                    <View style={styles.demoTag}>
+                      <Text style={styles.demoTagText}>DEMO</Text>
+                    </View>
+                  </>
+                )}
+              </ScalePressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.resetDemoLink,
+                  pressed && { opacity: 0.7 },
+                ]}
+                onPress={() => void handleDemoLogin(true)}
+                disabled={busy}
+                hitSlop={6}
+              >
+                <Text style={styles.resetDemoLinkText}>
+                  Reset Demo Profile & Onboarding
+                </Text>
+              </Pressable>
+            </>
           )}
 
           <Text style={styles.disclaimerText}>
@@ -301,7 +318,7 @@ export default function FacultyLoginScreen() {
             <Text style={styles.boldText}>fname.lname@despu.edu.in</Text>{" "}
             credentials. Student PRN accounts must use the Student Portal.
           </Text>
-        </View>
+        </FadeInView>
       </ScrollView>
     </SafeAreaView>
   );
@@ -499,6 +516,15 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: "800",
     letterSpacing: 0.6,
+  },
+  resetDemoLink: {
+    paddingVertical: 4,
+  },
+  resetDemoLinkText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: Colors.textSecondary,
+    textDecorationLine: "underline",
   },
   buttonPressed: {
     opacity: 0.92,

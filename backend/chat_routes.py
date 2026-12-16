@@ -835,10 +835,16 @@ async def create_group_or_broadcast(
             )
 
     now = datetime.now(timezone.utc)
+    clean_title = body.title.strip()
+    if not clean_title:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Conversation title cannot be empty",
+        )
     conv = Conversation(
         type=body.type,
         is_e2ee=False,
-        title=body.title.strip(),
+        title=clean_title,
         created_by=current_user.id,
         created_at=now,
     )
@@ -1187,6 +1193,11 @@ async def register_push_token(
     db: AsyncSession = Depends(get_db),
 ):
     token_str = body.expo_push_token.strip()
+    if len(token_str) < 10:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid expo_push_token",
+        )
     existing = (
         await db.execute(
             select(UserPushToken).where(

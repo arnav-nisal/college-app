@@ -18,7 +18,10 @@ import {
   saveStoredToken,
 } from "../services/api";
 import { OnboardingPayload, User } from "../types/auth";
-import { clearDecryptedTextCache } from "../services/chatCrypto";
+import {
+  clearBackupStatusCache,
+  clearDecryptedTextCache,
+} from "../services/chatCrypto";
 import { clearChatCache, initChatDb } from "../services/chatDb";
 import {
   registerForPushNotificationsAsync,
@@ -200,9 +203,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const signOut = useCallback(async (): Promise<void> => {
     chatSocket.disconnect();
-    await unregisterChatPushNotifications();
+    await Promise.allSettled([
+      unregisterChatPushNotifications(),
+      clearChatCache(),
+    ]);
     clearDecryptedTextCache();
-    await clearChatCache();
+    clearBackupStatusCache();
     await removeStoredToken();
     setUser(null);
     setToken(null);

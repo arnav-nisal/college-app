@@ -147,6 +147,10 @@ export function clearCachedDecryptedTextForMessage(messageId: string): void {
   decryptedTextCache.delete(messageId);
 }
 
+export function clearBackupStatusCache(): void {
+  backupStatusByUser.clear();
+}
+
 export function clearDecryptedTextCache(): void {
   decryptedTextCache.clear();
 }
@@ -232,21 +236,34 @@ export async function setupNewDeviceE2EE(
   await setSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`, "1");
   emitBackupStatus(userId, "pending");
 
-  // Wrap and upload encrypted backup in the background so UI unlocks immediately
+  // Wrap and upload encrypted backup in the background with retries so transient blips recover
   void (async () => {
+    const retryDelays = [0, 2000, 5000];
+    let lastErr: unknown = null;
     try {
       const wrapped = await wrapPrivateKeyWithSecret(privateKeyBytes, secret);
-      await upsertKeyBackup({
-        method: "pin",
-        wrapped_private_key: wrapped.wrapped_private_key,
-        salt: wrapped.salt,
-      });
-      await deleteSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`);
-      emitBackupStatus(userId, "active");
+      for (const delay of retryDelays) {
+        if (delay > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        }
+        try {
+          await upsertKeyBackup({
+            method: "pin",
+            wrapped_private_key: wrapped.wrapped_private_key,
+            salt: wrapped.salt,
+          });
+          await deleteSecureItem(`${BACKUP_PENDING_PREFIX}${userId}`);
+          emitBackupStatus(userId, "active");
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
     } catch (err) {
-      console.warn("Background key backup failed:", err);
-      emitBackupStatus(userId, "error");
+      lastErr = err;
     }
+    console.warn("Background key backup failed:", lastErr);
+    emitBackupStatus(userId, "error");
   })();
 
   return { publicKeyB64 };

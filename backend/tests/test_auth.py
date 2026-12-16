@@ -391,10 +391,20 @@ async def test_demo_faculty_login_and_faculty_onboarding(client, monkeypatch):
     assert fp["requested_level"] == 2
     assert fp["access_level"] == 0
 
-    # GET /users/me includes nested faculty_profile
+    # GET /users/me includes nested faculty_profile and persists is_profile_complete=True
     me_res = await client.get("/users/me", headers={"Authorization": f"Bearer {token}"})
     assert me_res.status_code == 200
+    assert me_res.json()["is_profile_complete"] is True
     assert me_res.json()["faculty_profile"]["employee_id"] == "DESPU-FAC-042"
+
+    # Subsequent demo login with reset_onboarding=False preserves onboarding & faculty_profile
+    res_persist = await client.post("/auth/demo-faculty-login", json={"reset_onboarding": False})
+    assert res_persist.status_code == 200
+    persist_data = res_persist.json()
+    assert persist_data["is_profile_complete"] is True
+    assert persist_data["user"]["is_profile_complete"] is True
+    assert persist_data["user"]["faculty_profile"]["employee_id"] == "DESPU-FAC-042"
+    assert persist_data["user"]["faculty_profile"]["designation"] == "Assistant Professor"
 
     # Demo login with reset_onboarding=True resets profile & deletes faculty_profile
     res_reset = await client.post("/auth/demo-faculty-login", json={"reset_onboarding": True})

@@ -3,6 +3,7 @@ import { getApiBaseUrl } from "./api";
 import {
   clearCachedDecryptedTextForMessage,
   decryptMessageWithCache,
+  getCachedDecryptedText,
   getLocalPrivateKey,
   getOrFetchPeerPublicKey,
 } from "./chatCrypto";
@@ -325,17 +326,25 @@ class ChatSocketManager {
       return msg;
     }
 
+    if (msg.sender_id === this.userId) {
+      if (msg.body === null) {
+        const cached = getCachedDecryptedText(msg.id);
+        if (cached !== null) {
+          return { ...msg, body: cached };
+        }
+      }
+      return msg;
+    }
+
     // For incoming E2EE message from another user, decrypt with sender's public key
     // and populate the shared plaintext cache.
-    if (msg.sender_id !== this.userId) {
-      const senderPub = await getOrFetchPeerPublicKey(msg.sender_id);
-      if (senderPub) {
-        return decryptMessageWithCache({
-          message: msg,
-          peerPublicKeyB64: senderPub,
-          myPrivateKey: myPriv,
-        });
-      }
+    const senderPub = await getOrFetchPeerPublicKey(msg.sender_id);
+    if (senderPub) {
+      return decryptMessageWithCache({
+        message: msg,
+        peerPublicKeyB64: senderPub,
+        myPrivateKey: myPriv,
+      });
     }
     return msg;
   }

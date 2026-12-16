@@ -1,8 +1,9 @@
 import React from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 const VALUE_HIGHLIGHTS = [
@@ -45,7 +46,7 @@ export default function WelcomeScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/* Hero Wordmark & Emblem */}
-        <View style={styles.heroSection}>
+        <FadeInView index={0} style={styles.heroSection}>
           <View style={styles.emblemOuter}>
             <View style={styles.emblemInner}>
               <Ionicons name="school" size={42} color={Colors.primary} />
@@ -64,10 +65,10 @@ export default function WelcomeScreen() {
             The official unified campus platform for students, faculty, HODs,
             and university leadership.
           </Text>
-        </View>
+        </FadeInView>
 
         {/* Value Highlights Card */}
-        <View style={styles.featuresCard}>
+        <FadeInView index={1} style={styles.featuresCard}>
           {VALUE_HIGHLIGHTS.map((item, idx) => (
             <React.Fragment key={item.title}>
               {idx > 0 && <View style={styles.divider} />}
@@ -87,15 +88,13 @@ export default function WelcomeScreen() {
               </View>
             </React.Fragment>
           ))}
-        </View>
+        </FadeInView>
 
         {/* Primary CTA */}
-        <View style={styles.actionSection}>
-          <Pressable
-            style={({ pressed }) => [
-              styles.primaryButton,
-              pressed && styles.primaryButtonPressed,
-            ]}
+        <FadeInView index={2} style={styles.actionSection}>
+          <ScalePressable
+            haptic
+            style={styles.primaryButton}
             onPress={() => router.push("/role-select")}
           >
             <Text style={styles.primaryButtonText}>Get Started</Text>
@@ -104,11 +103,11 @@ export default function WelcomeScreen() {
               size={18}
               color={Colors.inkOnAccent}
             />
-          </Pressable>
+          </ScalePressable>
           <Text style={styles.footerNote}>
             Deccan Education Society Pune • Academic Year 2026–27
           </Text>
-        </View>
+        </FadeInView>
       </ScrollView>
     </SafeAreaView>
   );

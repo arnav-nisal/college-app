@@ -127,19 +127,32 @@ async function request<T>(
   }
 
   const url = `${BASE_URL}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+  const REQUEST_TIMEOUT_MS = 25_000;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   let res: Response;
   try {
     res = await fetch(url, {
       ...options,
       headers,
+      signal: options.signal ?? controller.signal,
     });
   } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiError(
+        "Request timed out. The server may be waking up—please try again.",
+        408,
+        err
+      );
+    }
     throw new ApiError(
       "Network connection failed. Please check your internet or server connection.",
       0,
       err
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   let data: unknown = null;
