@@ -17,6 +17,7 @@ from app.models import (
     FacultyProfile,
     Message,
     MessageHiddenFor,
+    MessageReaction,
     MessageReport,
     User,
     UserKey,
@@ -36,6 +37,8 @@ router = APIRouter()
 
 FACULTY_ADMIN_ROLES = ("staff", "head", "admin", "super_admin")
 BROADCAST_POSTER_CONVERSATION_ROLES = ("poster", "admin")
+ALLOWED_REACTION_EMOJIS = ("👍", "❤️", "🙏", "😂", "😮")
+_REACTION_ORDER = {emoji: idx for idx, emoji in enumerate(ALLOWED_REACTION_EMOJIS)}
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +123,12 @@ class PeerSummaryOut(BaseModel):
     dm_enabled: bool
 
 
+class ReactionSummaryOut(BaseModel):
+    emoji: str
+    count: int
+    reacted_by_me: bool
+
+
 class MessageOut(BaseModel):
     id: UUID
     conversation_id: UUID
@@ -136,7 +145,59 @@ class MessageOut(BaseModel):
     delivered_at: datetime | None = None
     deleted_at: datetime | None = None
     deleted_by: UUID | None = None
+    reactions: list[ReactionSummaryOut] = Field(default_factory=list)
     created_at: datetime
+
+
+class ToggleReactionRequest(BaseModel):
+    emoji: str = Field(..., min_length=1, max_length=16)
+
+
+class ReactionToggleOut(BaseModel):
+    message_id: UUID
+    conversation_id: UUID
+    reactions: list[ReactionSummaryOut]
+
+
+class ConversationMuteRequest(BaseModel):
+    is_muted: bool
+
+
+class ConversationMuteOut(BaseModel):
+    conversation_id: UUID
+    is_muted: bool
+
+
+class ConversationMemberOut(BaseModel):
+    user_id: UUID
+    full_name: str
+    email: str
+    avatar_url: str | None = None
+    role: str
+    user_role: str
+    account_type: str
+    access_level: int
+    designation: str | None = None
+    department: str | None = None
+
+
+class ConversationMembersOut(BaseModel):
+    conversation_id: UUID
+    type: Literal["dm", "group", "broadcast"]
+    title: str | None = None
+    is_muted: bool
+    my_role: str
+    member_count: int
+    members: list[ConversationMemberOut]
+
+
+class AddMembersRequest(BaseModel):
+    user_ids: list[UUID] = Field(..., min_length=1, max_length=100)
+    role: Literal["member", "poster", "admin"] = "member"
+
+
+class UpdateMemberRoleRequest(BaseModel):
+    role: Literal["member", "poster", "admin"]
 
 
 class ConversationOut(BaseModel):
@@ -242,7 +303,52 @@ class PushTokenOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _serialize_message(msg: Message) -> MessageOut:
+async def _build_reactions_map(
+    db: AsyncSession,
+    message_ids: list[UUID],
+    current_user_id: UUID,
+) -> dict[UUID, list[ReactionSummaryOut]]:
+    if not message_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                MessageReaction.message_id,
+                MessageReaction.emoji,
+                MessageReaction.user_id,
+            ).where(MessageReaction.message_id.in_(message_ids))
+        )
+    ).all()
+
+    counts: dict[UUID, dict[str, int]] = {}
+    mine: dict[UUID, set[str]] = {}
+    for msg_id, emoji, uid in rows:
+        msg_counts = counts.setdefault(msg_id, {})
+        msg_counts[emoji] = msg_counts.get(emoji, 0) + 1
+        if uid == current_user_id:
+            mine.setdefault(msg_id, set()).add(emoji)
+
+    result: dict[UUID, list[ReactionSummaryOut]] = {}
+    for msg_id, emoji_map in counts.items():
+        my_emojis = mine.get(msg_id, set())
+        ordered = sorted(
+            emoji_map.items(),
+            key=lambda kv: _REACTION_ORDER.get(kv[0], 999),
+        )
+        result[msg_id] = [
+            ReactionSummaryOut(
+                emoji=emoji,
+                count=cnt,
+                reacted_by_me=emoji in my_emojis,
+            )
+            for emoji, cnt in ordered
+        ]
+    return result
+
+
+def _serialize_message(
+    msg: Message, reactions: list[ReactionSummaryOut] | None = None
+) -> MessageOut:
     """Serialize a Message ORM row; decrypt server-side only when is_e2ee=False."""
     if msg.deleted_at is not None:
         return MessageOut(
@@ -261,6 +367,7 @@ def _serialize_message(msg: Message) -> MessageOut:
             delivered_at=msg.delivered_at,
             deleted_at=msg.deleted_at,
             deleted_by=msg.deleted_by,
+            reactions=[],
             created_at=msg.created_at,
         )
 
@@ -300,7 +407,84 @@ def _serialize_message(msg: Message) -> MessageOut:
         delivered_at=msg.delivered_at,
         deleted_at=msg.deleted_at,
         deleted_by=msg.deleted_by,
+        reactions=reactions if reactions is not None else [],
         created_at=msg.created_at,
+    )
+
+
+def _is_faculty_user(user: User) -> bool:
+    return user.account_type == "faculty" or user.role in FACULTY_ADMIN_ROLES
+
+
+def _can_manage_members(
+    conv: Conversation, member: ConversationMember, user: User
+) -> bool:
+    if user.role == "super_admin":
+        return True
+    if conv.type == "group":
+        return member.role == "admin"
+    if conv.type == "broadcast":
+        return member.role in ("admin", "poster") and _is_faculty_user(user)
+    return False
+
+
+def _can_manage_roles(
+    conv: Conversation, member: ConversationMember, user: User
+) -> bool:
+    if user.role == "super_admin":
+        return True
+    if conv.type == "group":
+        return member.role == "admin"
+    if conv.type == "broadcast":
+        return member.role == "admin" and _is_faculty_user(user)
+    return False
+
+
+async def _build_conversation_members_out(
+    db: AsyncSession,
+    conv: Conversation,
+    my_member: ConversationMember,
+) -> ConversationMembersOut:
+    rows = (
+        await db.execute(
+            select(ConversationMember, User, FacultyProfile)
+            .join(User, User.id == ConversationMember.user_id)
+            .outerjoin(FacultyProfile, FacultyProfile.user_id == User.id)
+            .where(ConversationMember.conversation_id == conv.id)
+        )
+    ).all()
+
+    role_rank = {"admin": 0, "poster": 1, "member": 2}
+    sorted_rows = sorted(
+        rows,
+        key=lambda row: (role_rank.get(row[0].role, 9), row[1].full_name.lower()),
+    )
+
+    members = [
+        ConversationMemberOut(
+            user_id=usr.id,
+            full_name=usr.full_name,
+            email=usr.email,
+            avatar_url=usr.avatar_url,
+            role=mem.role,
+            user_role=usr.role,
+            account_type=usr.account_type,
+            access_level=usr.access_level,
+            designation=fp.designation if fp is not None else None,
+            department=(
+                fp.department if fp is not None and fp.department else usr.department
+            ),
+        )
+        for mem, usr, fp in sorted_rows
+    ]
+    return ConversationMembersOut(
+        conversation_id=conv.id,
+        type=conv.type,  # type: ignore[arg-type]
+        title=conv.title,
+        is_muted=my_member.is_muted,
+        my_role=my_member.role,
+        member_count=len(members),
+        members=members,
     )
 
 
@@ -615,6 +799,11 @@ async def list_conversations(
         m.conversation_id: m
         for m in (await db.execute(latest_msgs_stmt)).scalars().all()
     }
+    latest_reactions_map = await _build_reactions_map(
+        db,
+        [m.id for m in latest_by_conv.values() if m.deleted_at is None],
+        current_user.id,
+    )
 
     # Fetch unread counts (visible messages newer than caller's last_read_at, excluding self)
     my_member_alias = ConversationMember
@@ -683,7 +872,11 @@ async def list_conversations(
 
         latest_msg = latest_by_conv.get(conv.id)
         serialized_latest = (
-            _serialize_message(latest_msg) if latest_msg is not None else None
+            _serialize_message(
+                latest_msg, latest_reactions_map.get(latest_msg.id, [])
+            )
+            if latest_msg is not None
+            else None
         )
 
         results.append(
@@ -856,6 +1049,11 @@ async def get_or_create_dm(
         else "student"
     )
     peer_is_online = await chat_realtime_manager.is_user_online(recipient.id)
+    latest_reactions = (
+        await _build_reactions_map(db, [latest_msg.id], current_user.id)
+        if latest_msg is not None and latest_msg.deleted_at is None
+        else {}
+    )
     return ConversationOut(
         id=existing_conv.id,
         type="dm",
@@ -883,7 +1081,11 @@ async def get_or_create_dm(
         peer_is_online=peer_is_online,
         peer_last_read_at=peer_member.last_read_at,
         latest_message=(
-            _serialize_message(latest_msg) if latest_msg is not None else None
+            _serialize_message(
+                latest_msg, latest_reactions.get(latest_msg.id, [])
+            )
+            if latest_msg is not None
+            else None
         ),
     )
 
@@ -1047,7 +1249,14 @@ async def list_messages(
 
     stmt = stmt.order_by(Message.created_at.desc()).limit(limit)
     rows = list((await db.execute(stmt)).scalars().all())
-    serialized = [_serialize_message(row) for row in rows]
+    reactions_map = await _build_reactions_map(
+        db,
+        [row.id for row in rows if row.deleted_at is None],
+        current_user.id,
+    )
+    serialized = [
+        _serialize_message(row, reactions_map.get(row.id, [])) for row in rows
+    ]
     next_cursor = (
         rows[-1].created_at.isoformat() if len(rows) == limit else None
     )
@@ -1329,6 +1538,414 @@ async def delete_message(
         scope="everyone",
         deleted_at=msg.deleted_at,
     )
+
+
+@router.put("/messages/{message_id}/reaction", response_model=ReactionToggleOut)
+async def toggle_message_reaction(
+    message_id: UUID,
+    body: ToggleReactionRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    emoji = body.emoji.strip()
+    if emoji not in ALLOWED_REACTION_EMOJIS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported reaction emoji. Allowed: {' '.join(ALLOWED_REACTION_EMOJIS)}",
+        )
+
+    msg = (
+        await db.execute(select(Message).where(Message.id == message_id))
+    ).scalar_one_or_none()
+    if msg is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Message not found",
+        )
+
+    await _get_conversation_and_membership(
+        db, msg.conversation_id, current_user.id
+    )
+    if msg.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot react to a deleted message",
+        )
+
+    existing = (
+        await db.execute(
+            select(MessageReaction).where(
+                MessageReaction.message_id == msg.id,
+                MessageReaction.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    active_user_emoji: str | None = emoji
+    if existing is not None and existing.emoji == emoji:
+        await db.delete(existing)
+        active_user_emoji = None
+    elif existing is not None:
+        existing.emoji = emoji
+        existing.created_at = datetime.now(timezone.utc)
+    else:
+        db.add(
+            MessageReaction(
+                message_id=msg.id,
+                user_id=current_user.id,
+                emoji=emoji,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+
+    await db.commit()
+    reactions_map = await _build_reactions_map(db, [msg.id], current_user.id)
+    updated_reactions = reactions_map.get(msg.id, [])
+
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "message_reaction",
+            "conversation_id": str(msg.conversation_id),
+            "message_id": str(msg.id),
+            "user_id": str(current_user.id),
+            "user_emoji": active_user_emoji,
+            "reactions": [
+                {"emoji": item.emoji, "count": item.count}
+                for item in updated_reactions
+            ],
+        }
+    )
+
+    return ReactionToggleOut(
+        message_id=msg.id,
+        conversation_id=msg.conversation_id,
+        reactions=updated_reactions,
+    )
+
+
+@router.patch("/conversations/{conversation_id}/mute", response_model=ConversationMuteOut)
+async def update_conversation_mute(
+    conversation_id: UUID,
+    body: ConversationMuteRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _, member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    member.is_muted = body.is_muted
+    await db.commit()
+    return ConversationMuteOut(
+        conversation_id=conversation_id,
+        is_muted=member.is_muted,
+    )
+
+
+@router.get("/conversations/{conversation_id}/members", response_model=ConversationMembersOut)
+async def get_conversation_members(
+    conversation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv, my_member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    return await _build_conversation_members_out(db, conv, my_member)
+
+
+@router.post(
+    "/conversations/{conversation_id}/members",
+    response_model=ConversationMembersOut,
+)
+async def add_conversation_members(
+    conversation_id: UUID,
+    body: AddMembersRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv, my_member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    if conv.type == "dm":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot add members to a direct message",
+        )
+    if not _can_manage_members(conv, my_member, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Only group admins can add members"
+                if conv.type == "group"
+                else "Only faculty admins or super_admin can add broadcast members"
+            ),
+        )
+
+    if conv.type == "group" and body.role == "poster":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Groups only support admin and member roles",
+        )
+    if body.role != "member" and not _can_manage_roles(conv, my_member, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can assign elevated conversation roles",
+        )
+
+    requested_ids = set(body.user_ids)
+    users_rows = (
+        await db.execute(select(User).where(User.id.in_(requested_ids)))
+    ).scalars().all()
+    users_by_id = {u.id: u for u in users_rows}
+    if len(users_by_id) != len(requested_ids):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="One or more specified users were not found",
+        )
+
+    if conv.type == "broadcast" and body.role in ("poster", "admin"):
+        for target_u in users_by_id.values():
+            if not _is_faculty_user(target_u):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only faculty accounts can hold poster or admin roles in broadcasts",
+                )
+
+    existing_ids = set(
+        (
+            await db.execute(
+                select(ConversationMember.user_id).where(
+                    ConversationMember.conversation_id == conv.id,
+                    ConversationMember.user_id.in_(requested_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    now = datetime.now(timezone.utc)
+    added_ids: list[UUID] = []
+    for uid in requested_ids:
+        if uid in existing_ids:
+            continue
+        db.add(
+            ConversationMember(
+                conversation_id=conv.id,
+                user_id=uid,
+                role=body.role,
+                last_read_at=now,
+            )
+        )
+        added_ids.append(uid)
+
+    if added_ids:
+        await db.commit()
+        for uid in added_ids:
+            chat_realtime_manager.register_user_in_conversation(uid, conv.id)
+        await chat_realtime_manager.publish_event(
+            {
+                "type": "conversation_members_updated",
+                "conversation_id": str(conv.id),
+            }
+        )
+
+    return await _build_conversation_members_out(db, conv, my_member)
+
+
+@router.patch(
+    "/conversations/{conversation_id}/members/{target_user_id}",
+    response_model=ConversationMembersOut,
+)
+async def update_conversation_member_role(
+    conversation_id: UUID,
+    target_user_id: UUID,
+    body: UpdateMemberRoleRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv, my_member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    if conv.type == "dm":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Direct message roles cannot be changed",
+        )
+    if not _can_manage_roles(conv, my_member, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only conversation admins can update member roles",
+        )
+    if conv.type == "group" and body.role == "poster":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Groups only support admin and member roles",
+        )
+
+    target_row = (
+        await db.execute(
+            select(ConversationMember, User)
+            .join(User, User.id == ConversationMember.user_id)
+            .where(
+                ConversationMember.conversation_id == conv.id,
+                ConversationMember.user_id == target_user_id,
+            )
+        )
+    ).first()
+    if target_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Member not found in this conversation",
+        )
+    target_member, target_user = target_row
+
+    if (
+        conv.type == "broadcast"
+        and body.role in ("poster", "admin")
+        and not _is_faculty_user(target_user)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only faculty accounts can hold poster or admin roles in broadcasts",
+        )
+
+    if target_member.role == "admin" and body.role != "admin":
+        admin_count = (
+            await db.execute(
+                select(func.count())
+                .select_from(ConversationMember)
+                .where(
+                    ConversationMember.conversation_id == conv.id,
+                    ConversationMember.role == "admin",
+                )
+            )
+        ).scalar_one()
+        if admin_count <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot demote the last admin",
+            )
+
+    target_member.role = body.role
+    await db.commit()
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "conversation_members_updated",
+            "conversation_id": str(conv.id),
+        }
+    )
+    return await _build_conversation_members_out(db, conv, my_member)
+
+
+@router.delete(
+    "/conversations/{conversation_id}/members/{target_user_id}",
+    response_model=ConversationMembersOut,
+)
+async def remove_or_leave_conversation_member(
+    conversation_id: UUID,
+    target_user_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv, my_member = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
+    if conv.type == "dm":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot remove members from a direct message",
+        )
+
+    is_self_leave = target_user_id == current_user.id
+    if not is_self_leave:
+        if not _can_manage_members(conv, my_member, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Only group admins can remove members"
+                    if conv.type == "group"
+                    else "Only faculty admins or super_admin can remove broadcast members"
+                ),
+            )
+
+    target_member = (
+        await db.execute(
+            select(ConversationMember).where(
+                ConversationMember.conversation_id == conv.id,
+                ConversationMember.user_id == target_user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if target_member is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Member not found in this conversation",
+        )
+
+    if (
+        not is_self_leave
+        and conv.type == "broadcast"
+        and target_member.role == "admin"
+        and not _can_manage_roles(conv, my_member, current_user)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only broadcast admins or super_admin can remove another admin",
+        )
+
+    was_admin = target_member.role == "admin"
+    await db.delete(target_member)
+    await db.flush()
+
+    if was_admin:
+        remaining = (
+            await db.execute(
+                select(ConversationMember, User)
+                .join(User, User.id == ConversationMember.user_id)
+                .where(ConversationMember.conversation_id == conv.id)
+                .order_by(ConversationMember.last_read_at.asc())
+            )
+        ).all()
+        if remaining and not any(m.role == "admin" for m, _ in remaining):
+            if conv.type == "broadcast":
+                successor = next(
+                    (m for m, u in remaining if _is_faculty_user(u)),
+                    remaining[0][0],
+                )
+            else:
+                successor = remaining[0][0]
+            successor.role = "admin"
+
+    await db.commit()
+
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "member_removed",
+            "conversation_id": str(conv.id),
+            "user_id": str(target_user_id),
+        }
+    )
+    chat_realtime_manager.remove_user_from_conversation(target_user_id, conv.id)
+    await chat_realtime_manager.publish_event(
+        {
+            "type": "conversation_members_updated",
+            "conversation_id": str(conv.id),
+        }
+    )
+
+    if is_self_leave:
+        return ConversationMembersOut(
+            conversation_id=conv.id,
+            type=conv.type,  # type: ignore[arg-type]
+            title=conv.title,
+            is_muted=my_member.is_muted,
+            my_role=my_member.role,
+            member_count=0,
+            members=[],
+        )
+
+    return await _build_conversation_members_out(db, conv, my_member)
 
 
 # ---------------------------------------------------------------------------

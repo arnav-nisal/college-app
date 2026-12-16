@@ -8,7 +8,9 @@ import {
   getOrFetchPeerPublicKey,
 } from "./chatCrypto";
 import {
+  applyReactionEventInCache,
   markCachedMessageDeleted,
+  removeCachedConversation,
   updatePeerDmStatusInCache,
   updatePeerLastReadAtInCache,
   updatePeerOnlineStatusInCache,
@@ -368,6 +370,31 @@ class ChatSocketManager {
       return;
     }
 
+    if (parsed.type === "message_reaction" && parsed.message_id) {
+      await applyReactionEventInCache(
+        parsed.message_id,
+        parsed.reactions,
+        parsed.user_id,
+        parsed.user_emoji,
+        this.userId
+      );
+      this.notifyListeners(parsed, parsed.conversation_id);
+      return;
+    }
+
+    if (parsed.type === "conversation_members_updated") {
+      this.notifyListeners(parsed, parsed.conversation_id);
+      return;
+    }
+
+    if (parsed.type === "member_removed") {
+      if (parsed.user_id === this.userId) {
+        await removeCachedConversation(parsed.conversation_id);
+      }
+      this.notifyListeners(parsed, parsed.conversation_id);
+      return;
+    }
+
     if (parsed.type === "typing") {
       // Only notify listeners subscribed to this specific conversation to avoid inbox re-render storms
       const convSubs = this.conversationListeners.get(parsed.conversation_id);
@@ -376,6 +403,23 @@ class ChatSocketManager {
           listener(parsed);
         }
       }
+    }
+  }
+
+  private notifyListeners(
+    event: ChatRealtimeEvent,
+    conversationId?: string
+  ): void {
+    if (conversationId) {
+      const convSubs = this.conversationListeners.get(conversationId);
+      if (convSubs) {
+        for (const listener of convSubs) {
+          listener(event);
+        }
+      }
+    }
+    for (const listener of this.listeners) {
+      listener(event);
     }
   }
 

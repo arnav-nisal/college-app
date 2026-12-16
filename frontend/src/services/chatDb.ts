@@ -1,4 +1,8 @@
-import type { ChatMessage, ConversationItem } from "../types/chat";
+import type {
+  ChatMessage,
+  ConversationItem,
+  ReactionSummary,
+} from "../types/chat";
 
 // Pure in-memory fallback for Web where expo-sqlite WASM is not bundled
 const webConvCache = new Map<string, ConversationItem[]>();
@@ -159,4 +163,75 @@ export async function markCachedMessageDeleted(
       webMsgCache.set(convId, updated);
     }
   }
+}
+
+export async function updateCachedMessageReactions(
+  messageId: string,
+  reactions: ReactionSummary[]
+): Promise<void> {
+  for (const [convId, list] of webMsgCache.entries()) {
+    const idx = list.findIndex((m) => m.id === messageId);
+    if (idx >= 0) {
+      const updated = [...list];
+      updated[idx] = { ...updated[idx], reactions };
+      webMsgCache.set(convId, updated);
+    }
+  }
+}
+
+export async function applyReactionEventInCache(
+  messageId: string,
+  reactions: { emoji: string; count: number }[],
+  actorUserId: string,
+  actorEmoji: string | null,
+  currentUserId: string | null
+): Promise<void> {
+  for (const [convId, list] of webMsgCache.entries()) {
+    const idx = list.findIndex((m) => m.id === messageId);
+    if (idx >= 0) {
+      const prevMine = new Set(
+        (list[idx].reactions ?? [])
+          .filter((r) => r.reacted_by_me)
+          .map((r) => r.emoji)
+      );
+      const nextReactions: ReactionSummary[] = reactions.map((item) => ({
+        emoji: item.emoji,
+        count: item.count,
+        reacted_by_me:
+          actorUserId === currentUserId
+            ? actorEmoji === item.emoji
+            : prevMine.has(item.emoji),
+      }));
+      const updated = [...list];
+      updated[idx] = { ...updated[idx], reactions: nextReactions };
+      webMsgCache.set(convId, updated);
+    }
+  }
+}
+
+export async function updateConversationMutedInCache(
+  conversationId: string,
+  isMuted: boolean
+): Promise<void> {
+  for (const [tabKey, list] of webConvCache.entries()) {
+    let changed = false;
+    const next = list.map((c) => {
+      if (c.id !== conversationId) return c;
+      changed = true;
+      return { ...c, is_muted: isMuted };
+    });
+    if (changed) webConvCache.set(tabKey, next);
+  }
+}
+
+export async function removeCachedConversation(
+  conversationId: string
+): Promise<void> {
+  for (const [tabKey, list] of webConvCache.entries()) {
+    const filtered = list.filter((c) => c.id !== conversationId);
+    if (filtered.length !== list.length) {
+      webConvCache.set(tabKey, filtered);
+    }
+  }
+  webMsgCache.delete(conversationId);
 }

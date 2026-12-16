@@ -1,6 +1,10 @@
 import { Platform } from "react-native";
 import * as SQLite from "expo-sqlite";
-import type { ChatMessage, ConversationItem } from "../types/chat";
+import type {
+  ChatMessage,
+  ConversationItem,
+  ReactionSummary,
+} from "../types/chat";
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
@@ -545,6 +549,173 @@ export async function markCachedMessageDeleted(
       } catch {
         // Ignore malformed payload
       }
+    })
+  );
+}
+
+export async function updateCachedMessageReactions(
+  messageId: string,
+  reactions: ReactionSummary[]
+): Promise<void> {
+  for (const [convId, list] of webMsgCache.entries()) {
+    const idx = list.findIndex((m) => m.id === messageId);
+    if (idx >= 0) {
+      const updated = [...list];
+      updated[idx] = { ...updated[idx], reactions };
+      webMsgCache.set(convId, updated);
+    }
+  }
+
+  const db = await getDb();
+  if (!db) return;
+
+  await enqueueWrite(() =>
+    db.withExclusiveTransactionAsync(async (txn) => {
+      const rows = await txn.getAllAsync<{ payload_json: string }>(
+        "SELECT payload_json FROM cached_messages WHERE id = ? LIMIT 1",
+        [messageId]
+      );
+      if (rows.length === 0) return;
+      try {
+        const parsed = JSON.parse(rows[0].payload_json) as ChatMessage;
+        const next: ChatMessage = { ...parsed, reactions };
+        await txn.runAsync(
+          "UPDATE cached_messages SET payload_json = ? WHERE id = ?",
+          [JSON.stringify(next), messageId]
+        );
+      } catch {
+        // Ignore malformed payload
+      }
+    })
+  );
+}
+
+export async function applyReactionEventInCache(
+  messageId: string,
+  reactions: { emoji: string; count: number }[],
+  actorUserId: string,
+  actorEmoji: string | null,
+  currentUserId: string | null
+): Promise<void> {
+  for (const [convId, list] of webMsgCache.entries()) {
+    const idx = list.findIndex((m) => m.id === messageId);
+    if (idx >= 0) {
+      const prevMine = new Set(
+        (list[idx].reactions ?? [])
+          .filter((r) => r.reacted_by_me)
+          .map((r) => r.emoji)
+      );
+      const nextReactions: ReactionSummary[] = reactions.map((item) => ({
+        emoji: item.emoji,
+        count: item.count,
+        reacted_by_me:
+          actorUserId === currentUserId
+            ? actorEmoji === item.emoji
+            : prevMine.has(item.emoji),
+      }));
+      const updated = [...list];
+      updated[idx] = { ...updated[idx], reactions: nextReactions };
+      webMsgCache.set(convId, updated);
+    }
+  }
+
+  const db = await getDb();
+  if (!db) return;
+
+  await enqueueWrite(() =>
+    db.withExclusiveTransactionAsync(async (txn) => {
+      const rows = await txn.getAllAsync<{ payload_json: string }>(
+        "SELECT payload_json FROM cached_messages WHERE id = ? LIMIT 1",
+        [messageId]
+      );
+      if (rows.length === 0) return;
+      try {
+        const parsed = JSON.parse(rows[0].payload_json) as ChatMessage;
+        const prevMine = new Set(
+          (parsed.reactions ?? [])
+            .filter((r) => r.reacted_by_me)
+            .map((r) => r.emoji)
+        );
+        const nextReactions: ReactionSummary[] = reactions.map((item) => ({
+          emoji: item.emoji,
+          count: item.count,
+          reacted_by_me:
+            actorUserId === currentUserId
+              ? actorEmoji === item.emoji
+              : prevMine.has(item.emoji),
+        }));
+        const next: ChatMessage = { ...parsed, reactions: nextReactions };
+        await txn.runAsync(
+          "UPDATE cached_messages SET payload_json = ? WHERE id = ?",
+          [JSON.stringify(next), messageId]
+        );
+      } catch {
+        // Ignore malformed payload
+      }
+    })
+  );
+}
+
+export async function updateConversationMutedInCache(
+  conversationId: string,
+  isMuted: boolean
+): Promise<void> {
+  for (const [tabKey, list] of webConvCache.entries()) {
+    let changed = false;
+    const next = list.map((c) => {
+      if (c.id !== conversationId) return c;
+      changed = true;
+      return { ...c, is_muted: isMuted };
+    });
+    if (changed) webConvCache.set(tabKey, next);
+  }
+
+  const db = await getDb();
+  if (!db) return;
+
+  await enqueueWrite(() =>
+    db.withExclusiveTransactionAsync(async (txn) => {
+      const row = await txn.getFirstAsync<{ payload_json: string }>(
+        "SELECT payload_json FROM cached_conversations WHERE id = ?",
+        [conversationId]
+      );
+      if (!row) return;
+      try {
+        const parsed = JSON.parse(row.payload_json) as ConversationItem;
+        await txn.runAsync(
+          "UPDATE cached_conversations SET payload_json = ? WHERE id = ?",
+          [JSON.stringify({ ...parsed, is_muted: isMuted }), conversationId]
+        );
+      } catch {
+        // Ignore malformed payload
+      }
+    })
+  );
+}
+
+export async function removeCachedConversation(
+  conversationId: string
+): Promise<void> {
+  for (const [tabKey, list] of webConvCache.entries()) {
+    const filtered = list.filter((c) => c.id !== conversationId);
+    if (filtered.length !== list.length) {
+      webConvCache.set(tabKey, filtered);
+    }
+  }
+  webMsgCache.delete(conversationId);
+
+  const db = await getDb();
+  if (!db) return;
+
+  await enqueueWrite(() =>
+    db.withExclusiveTransactionAsync(async (txn) => {
+      await txn.runAsync("DELETE FROM cached_conversations WHERE id = ?", [
+        conversationId,
+      ]);
+      await txn.runAsync(
+        "DELETE FROM cached_messages WHERE conversation_id = ?",
+        [conversationId]
+      );
     })
   );
 }

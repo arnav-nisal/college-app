@@ -14,10 +14,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
+import ConversationInfoModal from "../../components/ConversationInfoModal";
 import { useAuth } from "../../context/AuthContext";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
@@ -28,6 +30,7 @@ import {
   markConversationRead,
   reportChatMessage,
   sendChatMessage,
+  toggleMessageReaction,
 } from "../../services/api";
 import {
   clearCachedDecryptedTextForMessage,
@@ -44,17 +47,52 @@ import {
   getCachedConversations,
   getCachedMessages,
   markCachedMessageDeleted,
+  removeCachedConversation,
+  updateCachedMessageReactions,
   updatePeerDmStatusInCache,
   upsertMessages,
 } from "../../services/chatDb";
 import { setActiveConversationId } from "../../services/chatPush";
 import { chatSocket } from "../../services/chatSocket";
-import type { ChatMessage, ConversationType } from "../../types/chat";
+import type {
+  ChatMessage,
+  ConversationType,
+  ReactionSummary,
+} from "../../types/chat";
+
+const QUICK_REACTIONS = ["👍", "❤️", "🙏", "😂", "😮"] as const;
 
 function formatMsgTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function getDateDayKey(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function formatDateDivider(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msgStart = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round(
+    (todayStart.getTime() - msgStart.getTime()) / (24 * 60 * 60 * 1000)
+  );
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  if (d.getFullYear() === now.getFullYear()) {
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+  return d.toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 export type DeliveryStatus = "sending" | "sent" | "delivered" | "read";
@@ -67,8 +105,10 @@ interface MessageBubbleProps {
   hasParent: boolean;
   swipeEnabled: boolean;
   deliveryStatus?: DeliveryStatus | null;
+  dateLabel?: string | null;
   onLongPress: (msg: ChatMessage) => void;
   onSwipeReply: (msg: ChatMessage) => void;
+  onToggleReaction: (messageId: string, emoji: string) => void;
 }
 
 const MessageBubble = React.memo(function MessageBubble({
@@ -79,8 +119,10 @@ const MessageBubble = React.memo(function MessageBubble({
   hasParent,
   swipeEnabled,
   deliveryStatus,
+  dateLabel,
   onLongPress,
   onSwipeReply,
+  onToggleReaction,
 }: MessageBubbleProps) {
   const swipeableRef = useRef<SwipeableMethods | null>(null);
   const isDeleted = Boolean(item.deleted_at);
@@ -117,6 +159,8 @@ const MessageBubble = React.memo(function MessageBubble({
     [item, onSwipeReply]
   );
 
+  const reactions = !isDeleted && item.reactions ? item.reactions : [];
+
   const bubbleContent = (
     <Pressable
       onLongPress={() => {
@@ -130,77 +174,131 @@ const MessageBubble = React.memo(function MessageBubble({
     >
       <View
         style={[
-          styles.bubble,
-          isMine ? styles.bubbleMine : styles.bubbleOther,
-          isDeleted && styles.bubbleDeleted,
+          styles.bubbleStack,
+          isMine ? styles.bubbleStackMine : styles.bubbleStackOther,
         ]}
       >
-        {!isDeleted && hasParent && (
-          <View style={styles.replyQuote}>
-            <Text style={styles.replyQuoteLabel}>
-              {parentIsMine ? "You" : "Reply"}
-            </Text>
-            <Text style={styles.replyQuoteText} numberOfLines={1}>
-              {parentBody || "Encrypted message"}
-            </Text>
-          </View>
-        )}
-
-        <Text
+        <View
           style={[
-            styles.bubbleText,
-            isMine && styles.bubbleTextMine,
-            item.body === null && item.is_e2ee && styles.encryptedPlaceholder,
-            isDeleted && styles.deletedMessageText,
+            styles.bubble,
+            isMine ? styles.bubbleMine : styles.bubbleOther,
+            isDeleted && styles.bubbleDeleted,
           ]}
         >
-          {displayText}
-        </Text>
+          {!isDeleted && hasParent && (
+            <View style={styles.replyQuote}>
+              <Text style={styles.replyQuoteLabel}>
+                {parentIsMine ? "You" : "Reply"}
+              </Text>
+              <Text style={styles.replyQuoteText} numberOfLines={1}>
+                {parentBody || "Encrypted message"}
+              </Text>
+            </View>
+          )}
 
-        <View style={styles.bubbleMetaRow}>
-          {!isDeleted && item.is_e2ee && (
-            <Ionicons
-              name="lock-closed"
-              size={10}
-              color={isMine ? "#BAE6FD" : "#64748B"}
-            />
-          )}
-          <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
-            {formatMsgTime(item.created_at)}
+          <Text
+            style={[
+              styles.bubbleText,
+              isMine && styles.bubbleTextMine,
+              item.body === null && item.is_e2ee && styles.encryptedPlaceholder,
+              isDeleted && styles.deletedMessageText,
+            ]}
+          >
+            {displayText}
           </Text>
-          {isMine && !isDeleted && deliveryStatus && (
-            <Ionicons
-              name={
-                deliveryStatus === "sending"
-                  ? "time-outline"
-                  : deliveryStatus === "sent"
-                    ? "checkmark"
-                    : "checkmark-done"
-              }
-              size={13}
-              color={deliveryStatus === "read" ? "#38BDF8" : "#94A3B8"}
-            />
-          )}
+
+          <View style={styles.bubbleMetaRow}>
+            {!isDeleted && item.is_e2ee && (
+              <Ionicons
+                name="lock-closed"
+                size={10}
+                color={isMine ? "#BAE6FD" : "#64748B"}
+              />
+            )}
+            <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
+              {formatMsgTime(item.created_at)}
+            </Text>
+            {isMine && !isDeleted && deliveryStatus && (
+              <Ionicons
+                name={
+                  deliveryStatus === "sending"
+                    ? "time-outline"
+                    : deliveryStatus === "sent"
+                      ? "checkmark"
+                      : "checkmark-done"
+                }
+                size={13}
+                color={deliveryStatus === "read" ? "#38BDF8" : "#94A3B8"}
+              />
+            )}
+          </View>
         </View>
+
+        {reactions.length > 0 && (
+          <View
+            style={[
+              styles.reactionsRow,
+              isMine ? styles.reactionsRowMine : styles.reactionsRowOther,
+            ]}
+          >
+            {reactions.map((r) => (
+              <Pressable
+                key={r.emoji}
+                style={[
+                  styles.reactionChip,
+                  r.reacted_by_me && styles.reactionChipActive,
+                ]}
+                onPress={() => onToggleReaction(item.id, r.emoji)}
+                hitSlop={4}
+              >
+                <Text style={styles.reactionEmoji}>{r.emoji}</Text>
+                <Text
+                  style={[
+                    styles.reactionCount,
+                    r.reacted_by_me && styles.reactionCountActive,
+                  ]}
+                >
+                  {r.count}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </View>
     </Pressable>
   );
 
-  if (!swipeEnabled || isDeleted) {
-    return bubbleContent;
+  const rowWithSwipe =
+    !swipeEnabled || isDeleted ? (
+      bubbleContent
+    ) : (
+      <ReanimatedSwipeable
+        ref={swipeableRef}
+        friction={2}
+        leftThreshold={44}
+        overshootLeft={false}
+        renderLeftActions={renderLeftActions}
+        onSwipeableWillOpen={handleSwipeWillOpen}
+      >
+        {bubbleContent}
+      </ReanimatedSwipeable>
+    );
+
+  if (!dateLabel) {
+    return rowWithSwipe;
   }
 
   return (
-    <ReanimatedSwipeable
-      ref={swipeableRef}
-      friction={2}
-      leftThreshold={44}
-      overshootLeft={false}
-      renderLeftActions={renderLeftActions}
-      onSwipeableWillOpen={handleSwipeWillOpen}
-    >
-      {bubbleContent}
-    </ReanimatedSwipeable>
+    <View>
+      <View style={styles.dateDividerWrap}>
+        <View style={styles.dateDividerLine} />
+        <View style={styles.dateDividerPill}>
+          <Text style={styles.dateDividerText}>{dateLabel}</Text>
+        </View>
+        <View style={styles.dateDividerLine} />
+      </View>
+      {rowWithSwipe}
+    </View>
   );
 });
 
@@ -277,6 +375,9 @@ export default function ChatThreadScreen() {
   const [reportReason, setReportReason] = useState("");
   const [reportSubmitting, setReportSubmitting] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [infoRefreshTick, setInfoRefreshTick] = useState(0);
 
   const isFacultyOrAdmin =
     user?.role === "staff" ||
@@ -314,6 +415,7 @@ export default function ChatThreadScreen() {
         setConvType(match.type);
         setIsE2ee(match.is_e2ee);
         setMyRole(match.my_role);
+        setIsMuted(Boolean(match.is_muted));
         if (match.peer?.id || match.peer_user_id) {
           setPeerId(match.peer?.id || match.peer_user_id || "");
         }
@@ -474,6 +576,7 @@ export default function ChatThreadScreen() {
     peerId,
     decryptMessageBatch,
     mergeMessagesDesc,
+    router,
   ]);
 
   // Live WebSocket subscription + active conversation tracking for foreground push suppression
@@ -604,12 +707,54 @@ export default function ChatThreadScreen() {
                   body_nonce: null,
                   franking_tag: null,
                   attachments: [],
+                  reactions: [],
                   deleted_at: event.deleted_at,
                   deleted_by: event.deleted_by,
                 }
               : m
           )
         );
+        return;
+      }
+
+      if (event.type === "message_reaction") {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== event.message_id) return m;
+            const prevMine = new Set(
+              (m.reactions ?? [])
+                .filter((r) => r.reacted_by_me)
+                .map((r) => r.emoji)
+            );
+            const nextReactions: ReactionSummary[] = event.reactions.map(
+              (item) => ({
+                emoji: item.emoji,
+                count: item.count,
+                reacted_by_me:
+                  event.user_id === user?.id
+                    ? event.user_emoji === item.emoji
+                    : prevMine.has(item.emoji),
+              })
+            );
+            return { ...m, reactions: nextReactions };
+          })
+        );
+        return;
+      }
+
+      if (event.type === "conversation_members_updated") {
+        setInfoRefreshTick((t) => t + 1);
+        return;
+      }
+
+      if (event.type === "member_removed") {
+        if (event.user_id === user?.id) {
+          setInfoOpen(false);
+          void removeCachedConversation(conversationId);
+          router.replace("/(tabs)/messages");
+        } else {
+          setInfoRefreshTick((t) => t + 1);
+        }
         return;
       }
 
@@ -645,6 +790,7 @@ export default function ChatThreadScreen() {
     peerId,
     decryptMessageBatch,
     mergeMessagesDesc,
+    router,
   ]);
 
   useEffect(() => {
@@ -828,6 +974,56 @@ export default function ChatThreadScreen() {
     return map;
   }, [messages]);
 
+  const dayHeaderMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < messages.length; i++) {
+      const cur = messages[i];
+      const older = messages[i + 1];
+      if (
+        i === messages.length - 1 ||
+        (older &&
+          getDateDayKey(cur.created_at) !== getDateDayKey(older.created_at))
+      ) {
+        const label = formatDateDivider(cur.created_at);
+        if (label) map.set(cur.id, label);
+      }
+    }
+    return map;
+  }, [messages]);
+
+  const handleToggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+        () => {}
+      );
+      void (async () => {
+        try {
+          const res = await toggleMessageReaction(messageId, emoji);
+          await updateCachedMessageReactions(messageId, res.reactions);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId ? { ...m, reactions: res.reactions } : m
+            )
+          );
+        } catch (err) {
+          setErrorBanner(
+            err instanceof Error ? err.message : "Failed to update reaction."
+          );
+        }
+      })();
+    },
+    []
+  );
+
+  const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
+    if (!msg.body) return;
+    await Clipboard.setStringAsync(msg.body);
+    void Haptics.notificationAsync(
+      Haptics.NotificationFeedbackType.Success
+    ).catch(() => {});
+    setStatusBanner("Copied to clipboard");
+  }, []);
+
   const handleLongPressMessage = useCallback((msg: ChatMessage) => {
     setActionMsg(msg);
   }, []);
@@ -936,8 +1132,10 @@ export default function ChatThreadScreen() {
           }
           swipeEnabled={!isBroadcastReadOnly && !isStudentDmDisabled}
           deliveryStatus={deliveryStatus}
+          dateLabel={dayHeaderMap.get(item.id) ?? null}
           onLongPress={handleLongPressMessage}
           onSwipeReply={handleSwipeToReply}
+          onToggleReaction={handleToggleReaction}
         />
       );
     },
@@ -946,10 +1144,12 @@ export default function ChatThreadScreen() {
       convType,
       peerLastReadAt,
       messagesById,
+      dayHeaderMap,
       isBroadcastReadOnly,
       isStudentDmDisabled,
       handleLongPressMessage,
       handleSwipeToReply,
+      handleToggleReaction,
     ]
   );
 
@@ -965,7 +1165,11 @@ export default function ChatThreadScreen() {
           <Ionicons name="arrow-back" size={20} color="#F8FAFC" />
         </Pressable>
 
-        <View style={styles.headerCenter}>
+        <Pressable
+          style={styles.headerCenter}
+          disabled={convType === "dm"}
+          onPress={() => setInfoOpen(true)}
+        >
           <Text style={styles.headerTitle} numberOfLines={1}>
             {title}
           </Text>
@@ -986,19 +1190,40 @@ export default function ChatThreadScreen() {
                 {isE2ee && (
                   <Ionicons name="shield-checkmark" size={12} color="#10B981" />
                 )}
+                {isMuted && (
+                  <Ionicons
+                    name="notifications-off"
+                    size={12}
+                    color={Colors.gold}
+                  />
+                )}
                 <Text style={styles.headerSubtitle}>
                   {isE2ee
                     ? "End-to-End Encrypted"
                     : convType === "broadcast"
-                      ? "Broadcast Channel"
-                      : "Group Chat"}
+                      ? "Broadcast Channel • Tap for info"
+                      : "Group Chat • Tap for info"}
                 </Text>
               </>
             )}
           </View>
-        </View>
+        </Pressable>
 
-        <View style={{ width: 36 }} />
+        {convType === "dm" ? (
+          <View style={{ width: 38 }} />
+        ) : (
+          <Pressable
+            style={styles.backButton}
+            onPress={() => setInfoOpen(true)}
+            hitSlop={8}
+          >
+            <Ionicons
+              name="information-circle-outline"
+              size={20}
+              color="#F8FAFC"
+            />
+          </Pressable>
+        )}
       </View>
 
       {errorBanner && (
@@ -1147,20 +1372,71 @@ export default function ChatThreadScreen() {
           onPress={() => setActionMsg(null)}
         >
           <View style={styles.sheetCard}>
-            <Pressable
-              style={styles.sheetAction}
-              onPress={() => {
-                if (actionMsg) {
-                  handleSwipeToReply(actionMsg);
-                }
-                setActionMsg(null);
-              }}
-            >
-              <Ionicons name="return-up-back" size={19} color="#38BDF8" />
-              <Text style={styles.sheetActionText}>Reply</Text>
-            </Pressable>
+            {actionMsg && !actionMsg.deleted_at && (
+              <>
+                <View style={styles.reactionBarRow}>
+                  {QUICK_REACTIONS.map((emoji) => {
+                    const isActive = Boolean(
+                      actionMsg.reactions?.some(
+                        (r) => r.emoji === emoji && r.reacted_by_me
+                      )
+                    );
+                    return (
+                      <Pressable
+                        key={emoji}
+                        style={[
+                          styles.reactionBarBtn,
+                          isActive && styles.reactionBarBtnActive,
+                        ]}
+                        onPress={() => {
+                          const msgId = actionMsg.id;
+                          setActionMsg(null);
+                          handleToggleReaction(msgId, emoji);
+                        }}
+                      >
+                        <Text style={styles.reactionBarEmoji}>{emoji}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={styles.sheetDivider} />
+              </>
+            )}
 
-            <View style={styles.sheetDivider} />
+            {actionMsg && !actionMsg.deleted_at && actionMsg.body && (
+              <>
+                <Pressable
+                  style={styles.sheetAction}
+                  onPress={() => {
+                    const target = actionMsg;
+                    setActionMsg(null);
+                    void handleCopyMessage(target);
+                  }}
+                >
+                  <Ionicons name="copy-outline" size={19} color="#38BDF8" />
+                  <Text style={styles.sheetActionText}>Copy Text</Text>
+                </Pressable>
+                <View style={styles.sheetDivider} />
+              </>
+            )}
+
+            {!isBroadcastReadOnly && !isStudentDmDisabled && (
+              <>
+                <Pressable
+                  style={styles.sheetAction}
+                  onPress={() => {
+                    if (actionMsg) {
+                      handleSwipeToReply(actionMsg);
+                    }
+                    setActionMsg(null);
+                  }}
+                >
+                  <Ionicons name="return-up-back" size={19} color="#38BDF8" />
+                  <Text style={styles.sheetActionText}>Reply</Text>
+                </Pressable>
+                <View style={styles.sheetDivider} />
+              </>
+            )}
 
             <Pressable
               style={styles.sheetAction}
@@ -1270,6 +1546,23 @@ export default function ChatThreadScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+      {/* Group / Broadcast Info Drawer */}
+      {convType !== "dm" && (
+        <ConversationInfoModal
+          visible={infoOpen}
+          onClose={() => setInfoOpen(false)}
+          conversationId={conversationId}
+          title={title}
+          convType={convType}
+          initialIsMuted={isMuted}
+          initialMyRole={myRole}
+          currentUser={user}
+          refreshTrigger={infoRefreshTick}
+          onMutedChanged={setIsMuted}
+          onRoleChanged={setMyRole}
+          onLeftConversation={() => router.replace("/(tabs)/messages")}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -1407,11 +1700,106 @@ const styles = StyleSheet.create({
   bubbleRowOther: {
     justifyContent: "flex-start",
   },
-  bubble: {
+  bubbleStack: {
     maxWidth: "80%",
+    gap: 4,
+  },
+  bubbleStackMine: {
+    alignItems: "flex-end",
+  },
+  bubbleStackOther: {
+    alignItems: "flex-start",
+  },
+  bubble: {
     borderRadius: 16,
     paddingHorizontal: 13,
     paddingVertical: 9,
+  },
+  dateDividerWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginVertical: 10,
+  },
+  dateDividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: Colors.borderSubtle,
+  },
+  dateDividerPill: {
+    backgroundColor: Colors.bgElevated,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  dateDividerText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: Colors.textMuted,
+  },
+  reactionsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 5,
+  },
+  reactionsRowMine: {
+    justifyContent: "flex-end",
+  },
+  reactionsRowOther: {
+    justifyContent: "flex-start",
+  },
+  reactionChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  reactionChipActive: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+  },
+  reactionEmoji: {
+    fontSize: 13,
+  },
+  reactionCount: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: Colors.textSecondary,
+  },
+  reactionCountActive: {
+    color: Colors.primary,
+  },
+  reactionBarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-around",
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    backgroundColor: Colors.bgElevated,
+  },
+  reactionBarBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  reactionBarBtnActive: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primary,
+  },
+  reactionBarEmoji: {
+    fontSize: 22,
   },
   bubbleMine: {
     backgroundColor: Colors.primaryDeep,

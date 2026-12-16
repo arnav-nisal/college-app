@@ -43,6 +43,12 @@ export interface PeerSummary {
   dm_enabled: boolean;
 }
 
+export interface ReactionSummary {
+  emoji: string;
+  count: number;
+  reacted_by_me: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -59,7 +65,37 @@ export interface ChatMessage {
   deleted_at?: string | null;
   deleted_by?: string | null;
   delivered_at?: string | null;
+  reactions?: ReactionSummary[];
   created_at: string;
+}
+
+export interface ReactionToggleOut {
+  message_id: string;
+  conversation_id: string;
+  reactions: ReactionSummary[];
+}
+
+export interface ConversationMemberItem {
+  user_id: string;
+  full_name: string;
+  email: string;
+  avatar_url: string | null;
+  role: string;
+  user_role: string;
+  account_type: string;
+  access_level: number;
+  designation: string | null;
+  department: string | null;
+}
+
+export interface ConversationMembersOut {
+  conversation_id: string;
+  type: ConversationType;
+  title: string | null;
+  is_muted: boolean;
+  my_role: string;
+  member_count: number;
+  members: ConversationMemberItem[];
 }
 
 export type ConversationType = "dm" | "group" | "broadcast";
@@ -166,4 +202,21 @@ export type ChatRealtimeEvent =
       conversation_id: string;
       user_id: string;
       last_read_at: string;
+    }
+  | {
+      type: "message_reaction";
+      conversation_id: string;
+      message_id: string;
+      user_id: string;
+      user_emoji: string | null;
+      reactions: { emoji: string; count: number }[];
+    }
+  | {
+      type: "conversation_members_updated";
+      conversation_id: string;
+    }
+  | {
+      type: "member_removed";
+      conversation_id: string;
+      user_id: string;
     };

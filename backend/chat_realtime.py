@@ -234,6 +234,20 @@ class ChatRealtimeManager:
         for ws in list(self._user_sockets.get(user_id, set())):
             self.join_conversation(ws, conversation_id)
 
+    def remove_user_from_conversation(
+        self, user_id: UUID, conversation_id: UUID
+    ) -> None:
+        """Detach a removed member's sockets from a conversation room."""
+        room_socks = self._conversation_sockets.get(conversation_id)
+        for ws in list(self._user_sockets.get(user_id, set())):
+            conv_set = self._socket_conversations.get(ws)
+            if conv_set is not None:
+                conv_set.discard(conversation_id)
+            if room_socks is not None:
+                room_socks.discard(ws)
+        if room_socks is not None and not room_socks:
+            self._conversation_sockets.pop(conversation_id, None)
+
     async def broadcast_presence_to_dm_peers(
         self, user_id: UUID, is_online: bool
     ) -> None:

@@ -138,6 +138,13 @@ const ConversationRow = React.memo(function ConversationRow({
           >
             {displayTitle}
           </Text>
+          {conv.is_muted && (
+            <Ionicons
+              name="notifications-off"
+              size={13}
+              color={Colors.textMuted}
+            />
+          )}
           <Text
             style={[
               styles.convTime,
@@ -426,11 +433,64 @@ export default function MessagesScreen() {
                 body_ciphertext: "",
                 deleted_at: event.deleted_at,
                 deleted_by: event.deleted_by,
+                reactions: [],
               },
             };
           });
         setGroups(markDeletedInList);
         setDms(markDeletedInList);
+        return;
+      }
+
+      if (event.type === "message_reaction") {
+        const applyReaction = (prev: ConversationItem[]) =>
+          prev.map((c) => {
+            if (
+              c.id !== event.conversation_id ||
+              !c.latest_message ||
+              c.latest_message.id !== event.message_id
+            ) {
+              return c;
+            }
+            const prevMine = new Set(
+              (c.latest_message.reactions ?? [])
+                .filter((r) => r.reacted_by_me)
+                .map((r) => r.emoji)
+            );
+            return {
+              ...c,
+              latest_message: {
+                ...c.latest_message,
+                reactions: event.reactions.map((item) => ({
+                  emoji: item.emoji,
+                  count: item.count,
+                  reacted_by_me:
+                    event.user_id === user?.id
+                      ? event.user_emoji === item.emoji
+                      : prevMine.has(item.emoji),
+                })),
+              },
+            };
+          });
+        setGroups(applyReaction);
+        setDms(applyReaction);
+        return;
+      }
+
+      if (event.type === "conversation_members_updated") {
+        void loadConversations("groups", false);
+        return;
+      }
+
+      if (event.type === "member_removed") {
+        if (event.user_id === user?.id) {
+          setGroups((prev) =>
+            prev.filter((c) => c.id !== event.conversation_id)
+          );
+          setDms((prev) => prev.filter((c) => c.id !== event.conversation_id));
+        } else {
+          void loadConversations("groups", false);
+        }
         return;
       }
 

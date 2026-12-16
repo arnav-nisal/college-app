@@ -1431,5 +1431,337 @@ async def test_presence_delivered_at_and_read_receipt_broadcasts(
     assert alice_inbox_read["conversations"][0]["peer_last_read_at"] is not None
 
 
+@pytest.mark.asyncio
+async def test_reactions_everywhere_and_deleted_guard(client, test_db, monkeypatch):
+    """Verify 1-per-user emoji reactions work in broadcasts (for read-only students), groups, and DMs."""
+    published: list[dict] = []
+
+    async def capture_publish(event: dict) -> None:
+        published.append(event)
+
+    monkeypatch.setattr(chat_realtime_manager, "publish_event", capture_publish)
+
+    async def noop_push(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", noop_push)
+
+    hod, h_hod = await _create_user(
+        test_db, email="hod.cse@despu.edu.in", full_name="HOD CSE", role="head"
+    )
+    stu1, h_stu1 = await _create_user(
+        test_db, email="2024601@despu.edu.in", full_name="Stu One"
+    )
+    stu2, h_stu2 = await _create_user(
+        test_db, email="2024602@despu.edu.in", full_name="Stu Two"
+    )
+    outsider, h_outsider = await _create_user(
+        test_db, email="2024603@despu.edu.in", full_name="Outsider"
+    )
+
+    # 1. Broadcast: read-only student can react 👍, switch to ❤️, and untoggle
+    bcast = (
+        await client.post(
+            "/chat/conversations/group",
+            json={
+                "type": "broadcast",
+                "title": "Exam Circulars",
+                "member_ids": [str(stu1.id), str(stu2.id)],
+            },
+            headers=h_hod,
+        )
+    ).json()
+    bmsg = (
+        await client.post(
+            f"/chat/conversations/{bcast['id']}/messages",
+            json={"plaintext": "Finals start Monday"},
+            headers=h_hod,
+        )
+    ).json()
+
+    r1 = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "👍"},
+        headers=h_stu1,
+    )
+    assert r1.status_code == 200
+    assert r1.json()["reactions"] == [{"emoji": "👍", "count": 1, "reacted_by_me": True}]
+
+    r2 = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "👍"},
+        headers=h_stu2,
+    )
+    assert r2.status_code == 200
+    assert r2.json()["reactions"] == [{"emoji": "👍", "count": 2, "reacted_by_me": True}]
+
+    # Stu1 switches 👍 -> ❤️ (1 reaction per user)
+    r3 = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "❤️"},
+        headers=h_stu1,
+    )
+    assert r3.status_code == 200
+    assert r3.json()["reactions"] == [
+        {"emoji": "👍", "count": 1, "reacted_by_me": False},
+        {"emoji": "❤️", "count": 1, "reacted_by_me": True},
+    ]
+
+    # Unsupported emoji rejected with 422; outsider rejected with 403
+    bad_emoji = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "💩"},
+        headers=h_stu1,
+    )
+    assert bad_emoji.status_code == 422
+
+    outsider_res = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "🙏"},
+        headers=h_outsider,
+    )
+    assert outsider_res.status_code == 403
+
+    # Untoggle stu1's ❤️
+    r4 = await client.put(
+        f"/chat/messages/{bmsg['id']}/reaction",
+        json={"emoji": "❤️"},
+        headers=h_stu1,
+    )
+    assert r4.status_code == 200
+    assert r4.json()["reactions"] == [{"emoji": "👍", "count": 1, "reacted_by_me": False}]
+
+    # Verify broadcast event & list_messages hydration
+    assert any(ev.get("type") == "message_reaction" for ev in published)
+    msgs_res = (
+        await client.get(
+            f"/chat/conversations/{bcast['id']}/messages", headers=h_stu2
+        )
+    ).json()
+    assert msgs_res["messages"][0]["reactions"] == [
+        {"emoji": "👍", "count": 1, "reacted_by_me": True}
+    ]
+
+    # 2. Group & DM support reactions too
+    grp = (
+        await client.post(
+            "/chat/conversations/group",
+            json={"type": "group", "title": "Project", "member_ids": [str(stu1.id)]},
+            headers=h_stu2,
+        )
+    ).json()
+    gmsg = (
+        await client.post(
+            f"/chat/conversations/{grp['id']}/messages",
+            json={"plaintext": "Draft uploaded"},
+            headers=h_stu2,
+        )
+    ).json()
+    rg = await client.put(
+        f"/chat/messages/{gmsg['id']}/reaction", json={"emoji": "🙏"}, headers=h_stu1
+    )
+    assert rg.status_code == 200
+    assert rg.json()["reactions"][0]["emoji"] == "🙏"
+
+    dm = (
+        await client.post(
+            "/chat/conversations/dm",
+            json={"recipient_id": str(stu2.id)},
+            headers=h_stu1,
+        )
+    ).json()
+    dmsg = (
+        await client.post(
+            f"/chat/conversations/{dm['id']}/messages",
+            json={
+                "body_ciphertext": "Y2lwaGVydGV4dA==",
+                "wrapped_msg_key": "d3JhcA==",
+                "key_nonce": "a24=",
+                "body_nonce": "Ym4=",
+                "franking_tag": "tag123",
+            },
+            headers=h_stu1,
+        )
+    ).json()
+    rd = await client.put(
+        f"/chat/messages/{dmsg['id']}/reaction", json={"emoji": "😂"}, headers=h_stu2
+    )
+    assert rd.status_code == 200
+    assert rd.json()["reactions"] == [{"emoji": "😂", "count": 1, "reacted_by_me": True}]
+
+    # Deleted message rejects reactions with 400
+    await client.delete(f"/chat/messages/{gmsg['id']}?scope=everyone", headers=h_stu2)
+    deleted_react = await client.put(
+        f"/chat/messages/{gmsg['id']}/reaction", json={"emoji": "😮"}, headers=h_stu1
+    )
+    assert deleted_react.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_group_whatsapp_admins_broadcast_members_and_mute(
+    client, test_db, monkeypatch
+):
+    """Verify mute filtering, WhatsApp-style multiple group admins, and broadcast faculty/admin member RBAC."""
+    captured_pushes: list[list[dict]] = []
+
+    async def capture_push(messages: list[dict], **kwargs):
+        captured_pushes.append(messages)
+        return []
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", capture_push)
+
+    hod, h_hod = await _create_user(
+        test_db, email="hod.it@despu.edu.in", full_name="HOD IT", role="head"
+    )
+    prof, h_prof = await _create_user(
+        test_db, email="prof.it@despu.edu.in", full_name="Prof IT", role="staff"
+    )
+    s1, h_s1 = await _create_user(
+        test_db, email="2024701@despu.edu.in", full_name="Alice Group"
+    )
+    s2, h_s2 = await _create_user(
+        test_db, email="2024702@despu.edu.in", full_name="Bob Group"
+    )
+    s3, h_s3 = await _create_user(
+        test_db, email="2024703@despu.edu.in", full_name="Charlie Group"
+    )
+
+    # 1. Group: s1 creates with s2. s2 (member) cannot add/remove; s1 promotes s2 -> admin; s2 adds s3!
+    grp = (
+        await client.post(
+            "/chat/conversations/group",
+            json={"type": "group", "title": "Hackathon", "member_ids": [str(s2.id)]},
+            headers=h_s1,
+        )
+    ).json()
+    gid = grp["id"]
+
+    denied_add = await client.post(
+        f"/chat/conversations/{gid}/members",
+        json={"user_ids": [str(s3.id)]},
+        headers=h_s2,
+    )
+    assert denied_add.status_code == 403
+
+    promo = await client.patch(
+        f"/chat/conversations/{gid}/members/{s2.id}",
+        json={"role": "admin"},
+        headers=h_s1,
+    )
+    assert promo.status_code == 200
+    assert {m["user_id"]: m["role"] for m in promo.json()["members"]} == {
+        str(s1.id): "admin",
+        str(s2.id): "admin",
+    }
+
+    # Now s2 (second admin) adds s3
+    added = await client.post(
+        f"/chat/conversations/{gid}/members",
+        json={"user_ids": [str(s3.id)]},
+        headers=h_s2,
+    )
+    assert added.status_code == 200
+    assert added.json()["member_count"] == 3
+
+    # Mute s3 and confirm s3 does not receive push notifications, while s2 does
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[s2-token]", "platform": "android"},
+        headers=h_s2,
+    )
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[s3-token]", "platform": "android"},
+        headers=h_s3,
+    )
+    mute_res = await client.patch(
+        f"/chat/conversations/{gid}/mute",
+        json={"is_muted": True},
+        headers=h_s3,
+    )
+    assert mute_res.status_code == 200
+    assert mute_res.json()["is_muted"] is True
+
+    await client.post(
+        f"/chat/conversations/{gid}/messages",
+        json={"plaintext": "Hello team"},
+        headers=h_s1,
+    )
+    assert len(captured_pushes) == 1
+    assert [p["to"] for p in captured_pushes[0]] == ["ExponentPushToken[s2-token]"]
+
+    # s1 demotes s2, then cannot demote self (last admin)
+    demote_s2 = await client.patch(
+        f"/chat/conversations/{gid}/members/{s2.id}",
+        json={"role": "member"},
+        headers=h_s1,
+    )
+    assert demote_s2.status_code == 200
+    demote_last = await client.patch(
+        f"/chat/conversations/{gid}/members/{s1.id}",
+        json={"role": "member"},
+        headers=h_s1,
+    )
+    assert demote_last.status_code == 400
+
+    # s1 (last admin) leaves -> oldest remaining member gets auto-promoted to admin
+    leave_s1 = await client.delete(
+        f"/chat/conversations/{gid}/members/{s1.id}",
+        headers=h_s1,
+    )
+    assert leave_s1.status_code == 200
+    remaining_members = (
+        await client.get(f"/chat/conversations/{gid}/members", headers=h_s2)
+    ).json()["members"]
+    assert any(m["role"] == "admin" for m in remaining_members)
+
+    # 2. Broadcast: only faculty/admin & super_admin can add/remove; students get 403
+    bcast = (
+        await client.post(
+            "/chat/conversations/group",
+            json={
+                "type": "broadcast",
+                "title": "IT Dept Broadcast",
+                "member_ids": [str(s1.id)],
+                "poster_ids": [str(prof.id)],
+            },
+            headers=h_hod,
+        )
+    ).json()
+    bid = bcast["id"]
+
+    stu_add = await client.post(
+        f"/chat/conversations/{bid}/members",
+        json={"user_ids": [str(s2.id)]},
+        headers=h_s1,
+    )
+    assert stu_add.status_code == 403
+
+    # Cannot promote a student to poster in a broadcast
+    bad_role = await client.patch(
+        f"/chat/conversations/{bid}/members/{s1.id}",
+        json={"role": "poster"},
+        headers=h_hod,
+    )
+    assert bad_role.status_code == 400
+
+    # Faculty poster/admin adds s2 and removes s1 -> s1 loses read access (403)
+    prof_add = await client.post(
+        f"/chat/conversations/{bid}/members",
+        json={"user_ids": [str(s2.id)]},
+        headers=h_prof,
+    )
+    assert prof_add.status_code == 200
+    hod_remove = await client.delete(
+        f"/chat/conversations/{bid}/members/{s1.id}",
+        headers=h_hod,
+    )
+    assert hod_remove.status_code == 200
+    s1_blocked = await client.get(
+        f"/chat/conversations/{bid}/messages", headers=h_s1
+    )
+    assert s1_blocked.status_code == 403
+
+
 
 

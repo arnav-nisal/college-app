@@ -5,6 +5,7 @@ import {
   ChatMessage,
   ConversationItem,
   ConversationListOut,
+  ConversationMembersOut,
   CreateReportPayload,
   KeyBackupListOut,
   KeyBackupMethod,
@@ -12,6 +13,7 @@ import {
   MessageListOut,
   MessageReport,
   PublicKeyOut,
+  ReactionToggleOut,
   ReportListOut,
   ReportStatus,
   SendMessagePayload,
@@ -412,5 +414,78 @@ export async function testPushNotification(): Promise<{
     {
       method: "POST",
     }
+  );
+}
+
+export async function toggleMessageReaction(
+  messageId: string,
+  emoji: string
+): Promise<ReactionToggleOut> {
+  return request<ReactionToggleOut>(
+    `/chat/messages/${encodeURIComponent(messageId)}/reaction`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ emoji }),
+    }
+  );
+}
+
+export async function updateConversationMute(
+  conversationId: string,
+  isMuted: boolean
+): Promise<{ conversation_id: string; is_muted: boolean }> {
+  return request<{ conversation_id: string; is_muted: boolean }>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/mute`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_muted: isMuted }),
+    }
+  );
+}
+
+export async function fetchConversationMembers(
+  conversationId: string
+): Promise<ConversationMembersOut> {
+  return request<ConversationMembersOut>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/members`,
+    { method: "GET" }
+  );
+}
+
+export async function addConversationMembers(
+  conversationId: string,
+  userIds: string[],
+  role: "member" | "poster" | "admin" = "member"
+): Promise<ConversationMembersOut> {
+  return request<ConversationMembersOut>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/members`,
+    {
+      method: "POST",
+      body: JSON.stringify({ user_ids: userIds, role }),
+    }
+  );
+}
+
+export async function updateConversationMemberRole(
+  conversationId: string,
+  targetUserId: string,
+  role: "member" | "poster" | "admin"
+): Promise<ConversationMembersOut> {
+  return request<ConversationMembersOut>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(targetUserId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }
+  );
+}
+
+export async function removeConversationMember(
+  conversationId: string,
+  targetUserId: string
+): Promise<ConversationMembersOut> {
+  return request<ConversationMembersOut>(
+    `/chat/conversations/${encodeURIComponent(conversationId)}/members/${encodeURIComponent(targetUserId)}`,
+    { method: "DELETE" }
   );
 }
