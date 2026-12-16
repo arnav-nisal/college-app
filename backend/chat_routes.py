@@ -151,6 +151,9 @@ class ConversationOut(BaseModel):
     unread_count: int
     member_count: int
     peer: PeerSummaryOut | None = None
+    peer_user_id: str | None = None
+    peer_account_type: Literal["student", "faculty"] | None = None
+    peer_dm_enabled: bool = True
     latest_message: MessageOut | None = None
 
 
@@ -488,6 +491,41 @@ async def get_user_public_key(
 # ---------------------------------------------------------------------------
 
 
+async def broadcast_dm_status_for_user(
+    db: AsyncSession, user: User
+) -> None:
+    """Broadcast a faculty user's updated dm_enabled status to their DM peers."""
+    if user.account_type != "faculty" and user.role == "student":
+        return
+
+    dm_conv_ids = list(
+        (
+            await db.execute(
+                select(Conversation.id)
+                .join(
+                    ConversationMember,
+                    ConversationMember.conversation_id == Conversation.id,
+                )
+                .where(
+                    Conversation.type == "dm",
+                    ConversationMember.user_id == user.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for conv_id in dm_conv_ids:
+        await chat_realtime_manager.publish_event(
+            {
+                "type": "user_dm_status",
+                "conversation_id": str(conv_id),
+                "user_id": str(user.id),
+                "dm_enabled": bool(user.dm_enabled),
+            }
+        )
+
+
 @router.patch("/settings/dm", response_model=DmSettingsOut)
 async def update_dm_settings(
     body: DmSettingsPatchRequest,
@@ -497,6 +535,7 @@ async def update_dm_settings(
     current_user.dm_enabled = body.dm_enabled
     await db.commit()
     await db.refresh(current_user)
+    await broadcast_dm_status_for_user(db, current_user)
     return DmSettingsOut(dm_enabled=current_user.dm_enabled)
 
 
@@ -600,9 +639,19 @@ async def list_conversations(
     for conv, my_mem in conv_rows:
         conv_members = members_by_conv.get(conv.id, [])
         peer_summary: PeerSummaryOut | None = None
+        peer_user_id: str | None = None
+        peer_account_type: Literal["student", "faculty"] | None = None
+        peer_dm_enabled = True
         if conv.type == "dm":
             for _, usr in conv_members:
                 if usr.id != current_user.id:
+                    peer_user_id = str(usr.id)
+                    peer_account_type = (
+                        "faculty"
+                        if usr.account_type == "faculty" or usr.role != "student"
+                        else "student"
+                    )
+                    peer_dm_enabled = bool(usr.dm_enabled)
                     peer_summary = PeerSummaryOut(
                         id=usr.id,
                         full_name=usr.full_name,
@@ -633,6 +682,9 @@ async def list_conversations(
                 unread_count=unread_by_conv.get(conv.id, 0),
                 member_count=len(conv_members),
                 peer=peer_summary,
+                peer_user_id=peer_user_id,
+                peer_account_type=peer_account_type,
+                peer_dm_enabled=peer_dm_enabled,
                 latest_message=serialized_latest,
             )
         )
@@ -772,6 +824,11 @@ async def get_or_create_dm(
         )
     ).scalar_one_or_none()
 
+    recipient_account_type: Literal["student", "faculty"] = (
+        "faculty"
+        if recipient.account_type == "faculty" or recipient.role != "student"
+        else "student"
+    )
     return ConversationOut(
         id=existing_conv.id,
         type="dm",
@@ -793,6 +850,9 @@ async def get_or_create_dm(
             college_id=recipient.college_id,
             dm_enabled=recipient.dm_enabled,
         ),
+        peer_user_id=str(recipient.id),
+        peer_account_type=recipient_account_type,
+        peer_dm_enabled=bool(recipient.dm_enabled),
         latest_message=(
             _serialize_message(latest_msg) if latest_msg is not None else None
         ),
@@ -972,6 +1032,30 @@ async def send_message(
     conv, member = await _get_conversation_and_membership(
         db, conversation_id, current_user.id
     )
+
+    if conv.type == "dm" and current_user.account_type == "student":
+        peer_user = (
+            await db.execute(
+                select(User)
+                .join(
+                    ConversationMember,
+                    ConversationMember.user_id == User.id,
+                )
+                .where(
+                    ConversationMember.conversation_id == conv.id,
+                    ConversationMember.user_id != current_user.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if (
+            peer_user is not None
+            and peer_user.account_type == "faculty"
+            and not peer_user.dm_enabled
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This faculty member has disabled student DMs at this time.",
+            )
 
     if conv.type == "broadcast":
         if (

@@ -7,7 +7,11 @@ import {
   getLocalPrivateKey,
   getOrFetchPeerPublicKey,
 } from "./chatCrypto";
-import { markCachedMessageDeleted, upsertMessages } from "./chatDb";
+import {
+  markCachedMessageDeleted,
+  updatePeerDmStatusInCache,
+  upsertMessages,
+} from "./chatDb";
 import type { ChatMessage, ChatRealtimeEvent } from "../types/chat";
 
 type SocketListener = (event: ChatRealtimeEvent) => void;
@@ -296,6 +300,22 @@ class ChatSocketManager {
       if (convSubs) {
         for (const listener of convSubs) {
           listener(parsed);
+        }
+      }
+      for (const listener of this.listeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
+    if (parsed.type === "user_dm_status" && parsed.user_id) {
+      await updatePeerDmStatusInCache(parsed.user_id, parsed.dm_enabled);
+      if (parsed.conversation_id) {
+        const convSubs = this.conversationListeners.get(parsed.conversation_id);
+        if (convSubs) {
+          for (const listener of convSubs) {
+            listener(parsed);
+          }
         }
       }
       for (const listener of this.listeners) {

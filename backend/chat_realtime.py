@@ -264,9 +264,10 @@ class ChatRealtimeManager:
         if not sockets:
             return
 
+        event_type = event.get("type")
         sender_id_str = (
             str(event.get("user_id"))
-            if event.get("type") == "typing" and event.get("user_id")
+            if event_type in ("typing", "user_dm_status") and event.get("user_id")
             else None
         )
         sender_sockets = (

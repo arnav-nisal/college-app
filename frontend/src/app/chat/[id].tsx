@@ -30,6 +30,7 @@ import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
   deleteChatMessage,
+  fetchConversations,
   fetchMessages,
   markConversationRead,
   reportChatMessage,
@@ -50,6 +51,7 @@ import {
   getCachedConversations,
   getCachedMessages,
   markCachedMessageDeleted,
+  updatePeerDmStatusInCache,
   upsertMessages,
 } from "../../services/chatDb";
 import { setActiveConversationId } from "../../services/chatPush";
@@ -217,6 +219,9 @@ export default function ChatThreadScreen() {
     my_role?: string;
     peer_id?: string;
     peer_name?: string;
+    peer_role?: string;
+    peer_account_type?: string;
+    peer_dm_enabled?: string;
   }>();
 
   const conversationId = String(params.id || "");
@@ -229,6 +234,20 @@ export default function ChatThreadScreen() {
   const [isE2ee, setIsE2ee] = useState(params.is_e2ee === "1");
   const [myRole, setMyRole] = useState(params.my_role || "member");
   const [peerId, setPeerId] = useState(params.peer_id || "");
+  const [peerAccountType, setPeerAccountType] = useState<
+    "student" | "faculty" | null
+  >(
+    params.peer_account_type === "faculty"
+      ? "faculty"
+      : params.peer_account_type === "student"
+        ? "student"
+        : params.peer_role && params.peer_role !== "student"
+          ? "faculty"
+          : null
+  );
+  const [peerDmEnabled, setPeerDmEnabled] = useState<boolean>(
+    params.peer_dm_enabled !== "0"
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -268,14 +287,22 @@ export default function ChatThreadScreen() {
     myRole !== "admin" &&
     !isFacultyOrAdmin;
 
-  // Hydrate conversation metadata from SQLite cache if opened directly
+  const isStudentDmDisabled =
+    user?.account_type === "student" &&
+    convType === "dm" &&
+    peerAccountType === "faculty" &&
+    peerDmEnabled === false;
+
+  // Hydrate conversation metadata from SQLite cache & sync peer DM state if needed
   useEffect(() => {
     if (!conversationId) return;
+    let active = true;
     void (async () => {
       const [cachedGroups, cachedDms] = await Promise.all([
         getCachedConversations("groups"),
         getCachedConversations("dms"),
       ]);
+      if (!active) return;
       const match = [...cachedGroups, ...cachedDms].find(
         (c) => c.id === conversationId
       );
@@ -284,10 +311,45 @@ export default function ChatThreadScreen() {
         setConvType(match.type);
         setIsE2ee(match.is_e2ee);
         setMyRole(match.my_role);
-        if (match.peer?.id) setPeerId(match.peer.id);
+        if (match.peer?.id || match.peer_user_id) {
+          setPeerId(match.peer?.id || match.peer_user_id || "");
+        }
+        if (match.peer_account_type) {
+          setPeerAccountType(match.peer_account_type);
+        } else if (match.peer?.role) {
+          setPeerAccountType(
+            match.peer.role !== "student" ? "faculty" : "student"
+          );
+        }
+        if (match.peer_dm_enabled !== undefined) {
+          setPeerDmEnabled(match.peer_dm_enabled);
+        } else if (match.peer?.dm_enabled !== undefined) {
+          setPeerDmEnabled(match.peer.dm_enabled);
+        }
+      }
+
+      if ((match?.type ?? convType) === "dm") {
+        try {
+          const res = await fetchConversations("dms");
+          if (!active) return;
+          const live = res.conversations.find((c) => c.id === conversationId);
+          if (live) {
+            if (live.peer_account_type) {
+              setPeerAccountType(live.peer_account_type);
+            }
+            if (live.peer_dm_enabled !== undefined) {
+              setPeerDmEnabled(live.peer_dm_enabled);
+            }
+          }
+        } catch {
+          // Best-effort metadata sync
+        }
       }
     })();
-  }, [conversationId]);
+    return () => {
+      active = false;
+    };
+  }, [conversationId, convType]);
 
   const decryptMessageBatch = useCallback(
     async (
@@ -417,13 +479,51 @@ export default function ChatThreadScreen() {
           );
           await upsertMessages(decrypted);
           setMessages((prev) => mergeMessagesDesc(prev, decrypted));
+          if (isE2ee) {
+            const dmsRes = await fetchConversations("dms");
+            const live = dmsRes.conversations.find(
+              (c) => c.id === conversationId
+            );
+            if (live) {
+              if (live.peer_account_type) {
+                setPeerAccountType(live.peer_account_type);
+              }
+              if (live.peer_dm_enabled !== undefined) {
+                setPeerDmEnabled(live.peer_dm_enabled);
+              }
+            }
+          }
         } catch {
           // Best-effort foreground sync
         }
       })();
     });
 
+    const unsubGlobal = chatSocket.subscribe((event) => {
+      if (event.type === "user_dm_status") {
+        if (
+          event.conversation_id === conversationId ||
+          (peerId && event.user_id === peerId)
+        ) {
+          setPeerAccountType("faculty");
+          setPeerDmEnabled(event.dm_enabled);
+          if (!event.dm_enabled) {
+            setReplyTo(null);
+          }
+        }
+      }
+    });
+
     const unsub = chatSocket.subscribeConversation(conversationId, (event) => {
+      if (event.type === "user_dm_status") {
+        setPeerAccountType("faculty");
+        setPeerDmEnabled(event.dm_enabled);
+        if (!event.dm_enabled) {
+          setReplyTo(null);
+        }
+        return;
+      }
+
       if (event.conversation_id !== conversationId) return;
 
       if (event.type === "typing") {
@@ -483,6 +583,7 @@ export default function ChatThreadScreen() {
     return () => {
       setActiveConversationId(null);
       unsubReconnect();
+      unsubGlobal();
       unsub();
       if (typingClearTimer.current) {
         clearTimeout(typingClearTimer.current);
@@ -593,6 +694,20 @@ export default function ChatThreadScreen() {
       setDraft("");
       setReplyTo(null);
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 403 &&
+        convType === "dm" &&
+        user?.account_type === "student"
+      ) {
+        setPeerAccountType("faculty");
+        setPeerDmEnabled(false);
+        setReplyTo(null);
+        if (peerId) {
+          void updatePeerDmStatusInCache(peerId, false);
+        }
+        return;
+      }
       if (err instanceof ApiError) {
         setErrorBanner(err.message);
       } else if (err instanceof Error) {
@@ -758,7 +873,7 @@ export default function ChatThreadScreen() {
               ? "This message was deleted"
               : (parentMsg?.body ?? null)
           }
-          swipeEnabled={!isBroadcastReadOnly}
+          swipeEnabled={!isBroadcastReadOnly && !isStudentDmDisabled}
           onLongPress={handleLongPressMessage}
           onSwipeReply={handleSwipeToReply}
         />
@@ -769,6 +884,7 @@ export default function ChatThreadScreen() {
       messagesById,
       newMessageIds,
       isBroadcastReadOnly,
+      isStudentDmDisabled,
       handleLongPressMessage,
       handleSwipeToReply,
     ]
@@ -883,7 +999,7 @@ export default function ChatThreadScreen() {
           </Animated.View>
         )}
 
-        {replyTo && (
+        {replyTo && !isStudentDmDisabled && (
           <Animated.View
             entering={FadeInDown.duration(180)}
             exiting={FadeOutDown.duration(150)}
@@ -909,6 +1025,13 @@ export default function ChatThreadScreen() {
             <Ionicons name="megaphone-outline" size={16} color="#F59E0B" />
             <Text style={styles.readOnlyText}>
               Only faculty & admins can post in this broadcast
+            </Text>
+          </View>
+        ) : isStudentDmDisabled ? (
+          <View style={styles.dmLockedBar}>
+            <Ionicons name="lock-closed-outline" size={16} color={Colors.textSecondary} />
+            <Text style={styles.dmLockedText}>
+              This faculty member has disabled student DMs at this time.
             </Text>
           </View>
         ) : (
@@ -1316,6 +1439,24 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#FDE68A",
     fontWeight: "500",
+  },
+  dmLockedBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: Colors.card,
+    borderTopWidth: 1,
+    borderTopColor: Colors.border,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
+  },
+  dmLockedText: {
+    fontSize: 13,
+    color: Colors.textSecondary,
+    fontWeight: "500",
+    textAlign: "center",
+    flexShrink: 1,
   },
   composerRow: {
     flexDirection: "row",

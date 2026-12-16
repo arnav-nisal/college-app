@@ -86,12 +86,14 @@ function getConversationPreview(conv: ConversationItem): string {
 interface ConversationRowProps {
   conv: ConversationItem;
   index: number;
+  showDmDisabledBadge: boolean;
   onPress: (conv: ConversationItem) => void;
 }
 
 const ConversationRow = React.memo(function ConversationRow({
   conv,
   index,
+  showDmDisabledBadge,
   onPress,
 }: ConversationRowProps) {
   const isBroadcast = conv.type === "broadcast";
@@ -162,6 +164,11 @@ const ConversationRow = React.memo(function ConversationRow({
           >
             {getConversationPreview(conv)}
           </Text>
+          {showDmDisabledBadge && (
+            <View style={styles.dmDisabledPill}>
+              <Text style={styles.dmDisabledPillText}>DMs disabled</Text>
+            </View>
+          )}
           {conv.unread_count > 0 && (
             <View style={styles.unreadBadge}>
               <Text style={styles.unreadBadgeText}>
@@ -373,6 +380,22 @@ export default function MessagesScreen() {
 
   useEffect(() => {
     const unsub = chatSocket.subscribe((event) => {
+      if (event.type === "user_dm_status") {
+        setDms((prev) =>
+          prev.map((c) => {
+            if ((c.peer_user_id ?? c.peer?.id) !== event.user_id) return c;
+            return {
+              ...c,
+              peer_dm_enabled: event.dm_enabled,
+              peer: c.peer
+                ? { ...c.peer, dm_enabled: event.dm_enabled }
+                : null,
+            };
+          })
+        );
+        return;
+      }
+
       if (event.type === "message_deleted") {
         const markDeletedInList = (prev: ConversationItem[]) =>
           prev.map((c) => {
@@ -542,9 +565,16 @@ export default function MessagesScreen() {
           type: conv.type,
           is_e2ee: conv.is_e2ee ? "1" : "0",
           my_role: conv.my_role,
-          peer_id: conv.peer?.id || "",
+          peer_id: conv.peer?.id || conv.peer_user_id || "",
           peer_name: conv.peer?.full_name || "",
           peer_role: conv.peer?.role || "",
+          peer_account_type:
+            conv.peer_account_type ||
+            (conv.peer?.role && conv.peer.role !== "student"
+              ? "faculty"
+              : "student"),
+          peer_dm_enabled:
+            (conv.peer_dm_enabled ?? conv.peer?.dm_enabled ?? true) ? "1" : "0",
         },
       });
     },
@@ -624,15 +654,27 @@ export default function MessagesScreen() {
 
   const convKeyExtractor = useCallback((item: ConversationItem) => item.id, []);
 
+  const isStudentUser = user?.account_type === "student";
+
   const renderConversationRow = useCallback(
-    ({ item, index }: { item: ConversationItem; index: number }) => (
-      <ConversationRow
-        conv={item}
-        index={index}
-        onPress={navigateToConversation}
-      />
-    ),
-    [navigateToConversation]
+    ({ item, index }: { item: ConversationItem; index: number }) => {
+      const isFacultyPeer =
+        item.peer_account_type === "faculty" ||
+        (item.peer?.role !== undefined && item.peer.role !== "student");
+      const peerDmDisabled =
+        item.peer_dm_enabled === false || item.peer?.dm_enabled === false;
+      return (
+        <ConversationRow
+          conv={item}
+          index={index}
+          showDmDisabledBadge={Boolean(
+            isStudentUser && item.type === "dm" && isFacultyPeer && peerDmDisabled
+          )}
+          onPress={navigateToConversation}
+        />
+      );
+    },
+    [isStudentUser, navigateToConversation]
   );
 
   const handleRefresh = useCallback(() => {
@@ -1537,6 +1579,19 @@ const styles = StyleSheet.create({
   convPreviewUnread: {
     color: Colors.textPrimary,
     fontWeight: "500",
+  },
+  dmDisabledPill: {
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  dmDisabledPillText: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: Colors.textMuted,
   },
   unreadBadge: {
     backgroundColor: "#38BDF8",

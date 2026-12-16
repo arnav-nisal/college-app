@@ -76,6 +76,9 @@ export interface ConversationItem {
   unread_count: number;
   member_count: number;
   peer: PeerSummary | null;
+  peer_user_id?: string | null;
+  peer_account_type?: "student" | "faculty" | null;
+  peer_dm_enabled?: boolean;
   latest_message: ChatMessage | null;
 }
 
@@ -142,4 +145,10 @@ export type ChatRealtimeEvent =
       message_id: string;
       deleted_at: string;
       deleted_by: string;
+    }
+  | {
+      type: "user_dm_status";
+      conversation_id?: string;
+      user_id: string;
+      dm_enabled: boolean;
     };

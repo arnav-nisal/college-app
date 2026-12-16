@@ -36,6 +36,9 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           is_e2ee INTEGER NOT NULL,
           unread_count INTEGER NOT NULL DEFAULT 0,
           updated_at TEXT NOT NULL,
+          peer_user_id TEXT,
+          peer_account_type TEXT,
+          peer_dm_enabled INTEGER NOT NULL DEFAULT 1,
           payload_json TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS cached_messages (
@@ -53,6 +56,18 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           updated_at TEXT NOT NULL
         );
       `);
+      const alterStatements = [
+        "ALTER TABLE cached_conversations ADD COLUMN peer_user_id TEXT",
+        "ALTER TABLE cached_conversations ADD COLUMN peer_account_type TEXT",
+        "ALTER TABLE cached_conversations ADD COLUMN peer_dm_enabled INTEGER NOT NULL DEFAULT 1",
+      ];
+      for (const stmt of alterStatements) {
+        try {
+          await db.execAsync(stmt);
+        } catch {
+          // Column already exists on upgraded SQLite databases
+        }
+      }
       return db;
     })().catch((err) => {
       dbPromise = null;
@@ -83,10 +98,14 @@ export async function upsertConversations(
       ]);
       for (const conv of conversations) {
         const updatedAt = conv.latest_message?.created_at || conv.created_at;
+        const peerUserId = conv.peer_user_id ?? conv.peer?.id ?? null;
+        const peerAccountType = conv.peer_account_type ?? null;
+        const peerDmEnabled =
+          conv.peer_dm_enabled ?? conv.peer?.dm_enabled ?? true;
         await txn.runAsync(
           `INSERT OR REPLACE INTO cached_conversations
-            (id, type, tab, title, is_e2ee, unread_count, updated_at, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, type, tab, title, is_e2ee, unread_count, updated_at, peer_user_id, peer_account_type, peer_dm_enabled, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             conv.id,
             conv.type,
@@ -95,6 +114,9 @@ export async function upsertConversations(
             conv.is_e2ee ? 1 : 0,
             conv.unread_count,
             updatedAt,
+            peerUserId,
+            peerAccountType,
+            peerDmEnabled ? 1 : 0,
             JSON.stringify(conv),
           ]
         );
@@ -111,8 +133,14 @@ export async function getCachedConversations(
     return webConvCache.get(tab) ?? [];
   }
 
-  const rows = await db.getAllAsync<{ payload_json: string }>(
-    `SELECT payload_json FROM cached_conversations
+  const rows = await db.getAllAsync<{
+    payload_json: string;
+    peer_user_id: string | null;
+    peer_account_type: "student" | "faculty" | null;
+    peer_dm_enabled: number | null;
+  }>(
+    `SELECT payload_json, peer_user_id, peer_account_type, peer_dm_enabled
+     FROM cached_conversations
      WHERE tab = ?
      ORDER BY updated_at DESC`,
     [tab]
@@ -121,12 +149,74 @@ export async function getCachedConversations(
   const items: ConversationItem[] = [];
   for (const row of rows) {
     try {
-      items.push(JSON.parse(row.payload_json) as ConversationItem);
+      const parsed = JSON.parse(row.payload_json) as ConversationItem;
+      items.push({
+        ...parsed,
+        peer_user_id: row.peer_user_id ?? parsed.peer_user_id ?? parsed.peer?.id ?? null,
+        peer_account_type: row.peer_account_type ?? parsed.peer_account_type ?? null,
+        peer_dm_enabled:
+          row.peer_dm_enabled !== null
+            ? Boolean(row.peer_dm_enabled)
+            : (parsed.peer_dm_enabled ?? parsed.peer?.dm_enabled ?? true),
+      });
     } catch {
       // Ignore malformed row
     }
   }
   return items;
+}
+
+export async function updatePeerDmStatusInCache(
+  peerUserId: string,
+  dmEnabled: boolean
+): Promise<void> {
+  for (const [tabKey, list] of webConvCache.entries()) {
+    let changed = false;
+    const next = list.map((c) => {
+      if ((c.peer_user_id ?? c.peer?.id) !== peerUserId) return c;
+      changed = true;
+      return {
+        ...c,
+        peer_dm_enabled: dmEnabled,
+        peer: c.peer ? { ...c.peer, dm_enabled: dmEnabled } : null,
+      };
+    });
+    if (changed) {
+      webConvCache.set(tabKey, next);
+    }
+  }
+
+  const db = await getDb();
+  if (!db) return;
+
+  await enqueueWrite(() =>
+    db.withExclusiveTransactionAsync(async (txn) => {
+      const rows = await txn.getAllAsync<{ id: string; payload_json: string }>(
+        "SELECT id, payload_json FROM cached_conversations WHERE peer_user_id = ?",
+        [peerUserId]
+      );
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as ConversationItem;
+          const updated: ConversationItem = {
+            ...parsed,
+            peer_dm_enabled: dmEnabled,
+            peer: parsed.peer
+              ? { ...parsed.peer, dm_enabled: dmEnabled }
+              : null,
+          };
+          await txn.runAsync(
+            `UPDATE cached_conversations
+             SET peer_dm_enabled = ?, payload_json = ?
+             WHERE id = ?`,
+            [dmEnabled ? 1 : 0, JSON.stringify(updated), row.id]
+          );
+        } catch {
+          // Ignore malformed cached payload
+        }
+      }
+    })
+  );
 }
 
 export async function upsertMessages(messages: ChatMessage[]): Promise<void> {

@@ -61,6 +61,7 @@ async def _create_user(
         email=email,
         full_name=full_name,
         role=role,
+        account_type="student" if role == "student" else "faculty",
         college_id=email.split("@")[0],
         dm_enabled=dm_enabled,
         is_profile_complete=True,
@@ -1200,5 +1201,107 @@ async def test_ws_disconnect_clears_presence_immediately(test_db):
 
     await manager.clear_presence(user.id)
     assert deleted_keys == [f"online:{user.id}"]
+
+
+@pytest.mark.asyncio
+async def test_existing_dm_blocked_when_faculty_disables_student_dms(
+    client, test_db, monkeypatch
+):
+    """Disabling dm_enabled blocks new messages in existing student-faculty DMs (403) and broadcasts user_dm_status."""
+    student, h_student = await _create_user(
+        test_db, email="2024420@despu.edu.in", full_name="Student DM"
+    )
+    faculty, h_faculty = await _create_user(
+        test_db,
+        email="dr.sharma@despu.edu.in",
+        full_name="Dr Sharma",
+        role="staff",
+        dm_enabled=True,
+    )
+
+    dm_res = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(faculty.id)},
+        headers=h_student,
+    )
+    assert dm_res.status_code == 200
+    dm_data = dm_res.json()
+    conv_id = dm_data["id"]
+    assert dm_data["peer_user_id"] == str(faculty.id)
+    assert dm_data["peer_account_type"] == "faculty"
+    assert dm_data["peer_dm_enabled"] is True
+
+    msg_payload = {
+        "body_ciphertext": "Y2lwaGVydGV4dA==",
+        "wrapped_msg_key": "d3JhcA==",
+        "key_nonce": "a24=",
+        "body_nonce": "Ym4=",
+        "franking_tag": "tag123",
+    }
+
+    # Student can send initially
+    ok1 = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json=msg_payload,
+        headers=h_student,
+    )
+    assert ok1.status_code == 201
+
+    published_events: list[dict] = []
+
+    async def capture_publish(event: dict) -> None:
+        published_events.append(event)
+
+    monkeypatch.setattr(chat_realtime_manager, "publish_event", capture_publish)
+
+    # Faculty disables student DMs -> emits user_dm_status event
+    off_res = await client.patch(
+        "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
+    )
+    assert off_res.status_code == 200
+    assert any(
+        ev.get("type") == "user_dm_status"
+        and ev.get("conversation_id") == conv_id
+        and ev.get("user_id") == str(faculty.id)
+        and ev.get("dm_enabled") is False
+        for ev in published_events
+    )
+
+    # Student's conversation list reflects peer_dm_enabled=False
+    inbox = await client.get("/chat/conversations?tab=dms", headers=h_student)
+    assert inbox.status_code == 200
+    assert inbox.json()["conversations"][0]["peer_dm_enabled"] is False
+
+    # Student sending in existing DM is rejected with 403
+    blocked = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json=msg_payload,
+        headers=h_student,
+    )
+    assert blocked.status_code == 403
+    assert (
+        blocked.json()["detail"]
+        == "This faculty member has disabled student DMs at this time."
+    )
+
+    # Faculty re-enables DMs -> student can send again
+    on_res = await client.patch(
+        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
+    )
+    assert on_res.status_code == 200
+    assert any(
+        ev.get("type") == "user_dm_status"
+        and ev.get("conversation_id") == conv_id
+        and ev.get("dm_enabled") is True
+        for ev in published_events
+    )
+
+    ok2 = await client.post(
+        f"/chat/conversations/{conv_id}/messages",
+        json=msg_payload,
+        headers=h_student,
+    )
+    assert ok2.status_code == 201
+
 
 

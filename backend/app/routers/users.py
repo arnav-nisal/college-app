@@ -129,6 +129,10 @@ async def complete_onboarding(
                 .execution_options(populate_existing=True)
             )
         ).scalar_one()
+        if body.dm_enabled is not None:
+            from chat_routes import broadcast_dm_status_for_user
+
+            await broadcast_dm_status_for_user(db, current_user)
         return current_user
 
     # Student onboarding path
