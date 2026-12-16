@@ -19,7 +19,6 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
-import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 export default function LoginScreen() {
@@ -128,7 +127,7 @@ export default function LoginScreen() {
         </View>
 
         {/* Top Header & Emblem */}
-        <FadeInView index={0} style={styles.header}>
+        <View style={styles.header}>
           <View style={styles.emblemContainer}>
             <Ionicons name="school" size={38} color={Colors.primary} />
           </View>
@@ -144,7 +143,7 @@ export default function LoginScreen() {
             />
             <Text style={styles.domainPillText}>PRN-Verified Login</Text>
           </View>
-        </FadeInView>
+        </View>
 
         {/* Dismissible Error Banner */}
         {errorMessage && (
@@ -162,7 +161,7 @@ export default function LoginScreen() {
         )}
 
         {/* Feature Highlights */}
-        <FadeInView index={1} style={styles.highlightsContainer}>
+        <View style={styles.highlightsContainer}>
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
               <Ionicons
@@ -208,14 +207,14 @@ export default function LoginScreen() {
               </Text>
             </View>
           </View>
-        </FadeInView>
+        </View>
 
         {/* Sign In Action Area */}
-        <FadeInView index={2} style={styles.actionSection}>
-          <ScalePressable
-            haptic
-            style={[
+        <View style={styles.actionSection}>
+          <Pressable
+            style={({ pressed }) => [
               styles.googleButton,
+              pressed && styles.googleButtonPressed,
               isSubmitting && styles.googleButtonDisabled,
             ]}
             onPress={handleGoogleSignIn}
@@ -235,14 +234,14 @@ export default function LoginScreen() {
                 </Text>
               </>
             )}
-          </ScalePressable>
+          </Pressable>
 
           <Text style={styles.disclaimerText}>
             Sign in using your institutional{" "}
             <Text style={styles.boldText}>@despu.edu.in</Text> credentials.
             Personal Gmail and faculty accounts are routed separately.
           </Text>
-        </FadeInView>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );

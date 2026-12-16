@@ -18,7 +18,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
-import { FadeInView, ScalePressable } from "../../components/Motion";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
 import { ApiError, testPushNotification } from "../../services/api";
 import {
@@ -303,8 +302,7 @@ export default function ProfileScreen() {
         )}
 
         {/* Digital Campus ID Card */}
-        <FadeInView
-          index={0}
+        <View
           style={[
             styles.identityCard,
             isFaculty && styles.facultyIdentityCard,
@@ -559,10 +557,10 @@ export default function ProfileScreen() {
               </Text>
             )}
           </Pressable>
-        </FadeInView>
+        </View>
 
         {/* Campus Preferences */}
-        <FadeInView index={1} style={styles.sectionCard}>
+        <View style={styles.sectionCard}>
           <Text style={styles.sectionHeader}>Campus Preferences</Text>
 
           <View style={styles.preferenceRow}>
@@ -629,10 +627,10 @@ export default function ProfileScreen() {
                 </Text>
               </View>
             </View>
-            <ScalePressable
-              haptic
-              style={[
+            <Pressable
+              style={({ pressed }) => [
                 styles.testPushButton,
+                pressed && styles.pressedScale,
                 isTestingPush && { opacity: 0.6 },
               ]}
               onPress={handleTestPushNotification}
@@ -643,15 +641,17 @@ export default function ProfileScreen() {
               ) : (
                 <Text style={styles.testPushButtonText}>Test Notification</Text>
               )}
-            </ScalePressable>
+            </Pressable>
           </View>
 
           {(user?.access_level === 100 || user?.role === "super_admin") && (
             <>
               <View style={styles.divider} />
-              <ScalePressable
-                haptic
-                style={styles.preferenceRow}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.preferenceRow,
+                  pressed && { opacity: 0.8 },
+                ]}
                 onPress={() => router.push("/moderation-reports")}
               >
                 <View style={styles.preferenceLeft}>
@@ -676,17 +676,17 @@ export default function ProfileScreen() {
                   size={18}
                   color={Colors.textMuted}
                 />
-              </ScalePressable>
+              </Pressable>
             </>
           )}
-        </FadeInView>
+        </View>
 
         {/* Sign Out */}
-        <FadeInView index={2} style={styles.signOutSection}>
-          <ScalePressable
-            haptic
-            style={[
+        <View style={styles.signOutSection}>
+          <Pressable
+            style={({ pressed }) => [
               styles.signOutButton,
+              pressed && styles.pressedScale,
               isSigningOut && styles.signOutButtonDisabled,
             ]}
             onPress={handleSignOut}
@@ -700,12 +700,12 @@ export default function ProfileScreen() {
                 <Text style={styles.signOutText}>Sign Out of DESPU Account</Text>
               </>
             )}
-          </ScalePressable>
+          </Pressable>
 
           <Text style={styles.signOutHint}>
             Signing out clears your local session so you can switch accounts.
           </Text>
-        </FadeInView>
+        </View>
       </ScrollView>
 
       {/* Edit Profile Modal */}

@@ -17,14 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import Animated, {
-  FadeInDown,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
-import { ScalePressable } from "../../components/Motion";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
 import {
   ApiError,
@@ -85,14 +78,12 @@ function getConversationPreview(conv: ConversationItem): string {
 
 interface ConversationRowProps {
   conv: ConversationItem;
-  index: number;
   showDmDisabledBadge: boolean;
   onPress: (conv: ConversationItem) => void;
 }
 
 const ConversationRow = React.memo(function ConversationRow({
   conv,
-  index,
   showDmDisabledBadge,
   onPress,
 }: ConversationRowProps) {
@@ -102,10 +93,9 @@ const ConversationRow = React.memo(function ConversationRow({
     conv.latest_message?.created_at || conv.created_at
   );
 
-  const rowBody = (
-    <ScalePressable
-      style={styles.convCard}
-      pressedScale={0.985}
+  return (
+    <Pressable
+      style={({ pressed }) => [styles.convCard, pressed && styles.pressed]}
       onPress={() => onPress(conv)}
     >
       <View
@@ -178,17 +168,8 @@ const ConversationRow = React.memo(function ConversationRow({
           )}
         </View>
       </View>
-    </ScalePressable>
+    </Pressable>
   );
-
-  if (index < 8) {
-    return (
-      <Animated.View entering={FadeInDown.delay(index * 30).duration(220)}>
-        {rowBody}
-      </Animated.View>
-    );
-  }
-  return rowBody;
 });
 
 export default function MessagesScreen() {
@@ -229,22 +210,6 @@ export default function MessagesScreen() {
   );
   const [composeError, setComposeError] = useState<string | null>(null);
   const [composeSubmitting, setComposeSubmitting] = useState(false);
-
-  const [segmentWidth, setSegmentWidth] = useState(0);
-  const pillTranslateX = useSharedValue(0);
-
-  useEffect(() => {
-    if (segmentWidth <= 0) return;
-    const pillW = (segmentWidth - 12) / 2;
-    pillTranslateX.value = withSpring(
-      activeTab === "groups" ? 0 : pillW + 4,
-      { damping: 18, stiffness: 220 }
-    );
-  }, [activeTab, segmentWidth, pillTranslateX]);
-
-  const activePillStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: pillTranslateX.value }],
-  }));
 
   const searchRequestSeq = useRef(0);
 
@@ -657,7 +622,7 @@ export default function MessagesScreen() {
   const isStudentUser = user?.account_type === "student";
 
   const renderConversationRow = useCallback(
-    ({ item, index }: { item: ConversationItem; index: number }) => {
+    ({ item }: { item: ConversationItem }) => {
       const isFacultyPeer =
         item.peer_account_type === "faculty" ||
         (item.peer?.role !== undefined && item.peer.role !== "student");
@@ -666,7 +631,6 @@ export default function MessagesScreen() {
       return (
         <ConversationRow
           conv={item}
-          index={index}
           showDmDisabledBadge={Boolean(
             isStudentUser && item.type === "dm" && isFacultyPeer && peerDmDisabled
           )}
@@ -747,21 +711,12 @@ export default function MessagesScreen() {
       </View>
 
       {/* Top Segmented Control */}
-      <View
-        style={styles.segmentedWrapper}
-        onLayout={(e) => setSegmentWidth(e.nativeEvent.layout.width)}
-      >
-        {segmentWidth > 0 && (
-          <Animated.View
-            style={[
-              styles.segmentActivePill,
-              { width: (segmentWidth - 12) / 2 },
-              activePillStyle,
-            ]}
-          />
-        )}
+      <View style={styles.segmentedWrapper}>
         <Pressable
-          style={styles.segmentButton}
+          style={[
+            styles.segmentButton,
+            activeTab === "groups" && styles.segmentButtonActive,
+          ]}
           onPress={() => setActiveTab("groups")}
         >
           <Ionicons
@@ -780,7 +735,10 @@ export default function MessagesScreen() {
         </Pressable>
 
         <Pressable
-          style={styles.segmentButton}
+          style={[
+            styles.segmentButton,
+            activeTab === "dms" && styles.segmentButtonActive,
+          ]}
           onPress={() => {
             setActiveTab("dms");
             void checkAndPromptE2EE();
@@ -1370,16 +1328,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     gap: 4,
-    position: "relative",
-  },
-  segmentActivePill: {
-    position: "absolute",
-    top: 4,
-    bottom: 4,
-    left: 4,
-    borderRadius: Radii.sm,
-    backgroundColor: Colors.primary,
-    ...CardElevation,
   },
   segmentButton: {
     flex: 1,
@@ -1389,7 +1337,9 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 9,
     borderRadius: Radii.sm,
-    zIndex: 1,
+  },
+  segmentButtonActive: {
+    backgroundColor: Colors.primary,
   },
   segmentText: {
     fontSize: 12,

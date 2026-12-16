@@ -3,7 +3,6 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
-import { FadeInView } from "../../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function ExamsScreen() {
@@ -25,7 +24,7 @@ export default function ExamsScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/* Identity Verification Strip */}
-        <FadeInView index={0} style={styles.identityStrip}>
+        <View style={styles.identityStrip}>
           <View style={styles.stripRow}>
             <Text style={styles.stripLabel}>
               {isFaculty ? "Verified Faculty" : "Registered Candidate"}
@@ -42,9 +41,9 @@ export default function ExamsScreen() {
                 "Pending"}
             </Text>
           </View>
-        </FadeInView>
+        </View>
 
-        <FadeInView index={1} style={styles.moduleCard}>
+        <View style={styles.moduleCard}>
           <View style={styles.moduleHeader}>
             <View style={styles.iconCircle}>
               <Ionicons
@@ -79,7 +78,7 @@ export default function ExamsScreen() {
               Digital hall tickets activate 7 days prior to exam commencement.
             </Text>
           </View>
-        </FadeInView>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );

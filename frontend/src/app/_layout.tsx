@@ -62,12 +62,7 @@ function RouteGate() {
   return (
     <>
       <StatusBar style="light" />
-      <Stack
-        screenOptions={{
-          headerShown: false,
-          animation: "slide_from_right",
-        }}
-      >
+      <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="welcome" options={{ headerShown: false }} />
         <Stack.Screen name="role-select" options={{ headerShown: false }} />
         <Stack.Screen name="login" options={{ headerShown: false }} />
@@ -77,10 +72,7 @@ function RouteGate() {
         <Stack.Screen name="chat/[id]" options={{ headerShown: false }} />
         <Stack.Screen
           name="moderation-reports"
-          options={{
-            headerShown: false,
-            animation: "fade_from_bottom",
-          }}
+          options={{ headerShown: false }}
         />
       </Stack>
     </>

@@ -16,7 +16,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
 import { FacultyCategory } from "../types/auth";
-import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 import {
   SOET_DEPARTMENT,
@@ -199,7 +198,7 @@ export default function OnboardingScreen() {
           keyboardShouldPersistTaps="handled"
         >
           {/* Header */}
-          <FadeInView index={0} style={styles.header}>
+          <View style={styles.header}>
             <View
               style={[
                 styles.iconCircle,
@@ -249,7 +248,7 @@ export default function OnboardingScreen() {
                 </Text>
               </View>
             </View>
-          </FadeInView>
+          </View>
 
           {/* Error Banner */}
           {errorMessage && (
@@ -672,11 +671,11 @@ export default function OnboardingScreen() {
           {/* Sticky Action Footer */}
         </ScrollView>
         <View style={styles.stickyFooter}>
-          <ScalePressable
-            haptic
-            style={[
+          <Pressable
+            style={({ pressed }) => [
               styles.submitButton,
               isFaculty && styles.facultySubmitButton,
+              pressed && styles.submitButtonPressed,
               (!isFormValid || isSubmitting) && styles.submitButtonDisabled,
             ]}
             onPress={handleSubmit}
@@ -701,7 +700,7 @@ export default function OnboardingScreen() {
                 />
               </>
             )}
-          </ScalePressable>
+          </Pressable>
 
           <Pressable
             style={styles.signOutButton}

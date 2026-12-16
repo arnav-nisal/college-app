@@ -3,7 +3,6 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 export default function RoleSelectScreen() {
@@ -32,105 +31,106 @@ export default function RoleSelectScreen() {
         </View>
 
         {/* Content Header */}
-        <FadeInView index={0} style={styles.header}>
+        <View style={styles.header}>
           <Text style={styles.heading}>Choose Your Role</Text>
           <Text style={styles.subheading}>
             Sign in through your dedicated DESPU portal for tailored campus
             permissions and digital ID verification.
           </Text>
-        </FadeInView>
+        </View>
 
         {/* Role Cards */}
         <View style={styles.cardsContainer}>
           {/* Student Portal Card */}
-          <FadeInView index={1}>
-            <ScalePressable
-              haptic
-              style={styles.card}
-              onPress={() => router.push("/login")}
-            >
-              <View style={styles.cardTopRow}>
-                <View style={styles.cardIconBox}>
-                  <Ionicons
-                    name="school-outline"
-                    size={28}
-                    color={Colors.primary}
-                  />
-                </View>
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>STUDENT PORTAL</Text>
-                </View>
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              pressed && styles.studentCardPressed,
+            ]}
+            onPress={() => router.push("/login")}
+          >
+            <View style={styles.cardTopRow}>
+              <View style={styles.cardIconBox}>
                 <Ionicons
-                  name="chevron-forward"
-                  size={20}
-                  color={Colors.textMuted}
-                />
-              </View>
-
-              <Text style={styles.cardTitle}>Student Portal</Text>
-              <Text style={styles.cardDescription}>
-                For enrolled DESPU students. Access class broadcasts, encrypted
-                DMs, schedules, and your Digital Student ID.
-              </Text>
-
-              <View style={styles.emailHintBox}>
-                <Ionicons
-                  name="mail-outline"
-                  size={14}
+                  name="school-outline"
+                  size={28}
                   color={Colors.primary}
                 />
-                <Text style={styles.emailHintText}>PRN@despu.edu.in</Text>
               </View>
-            </ScalePressable>
-          </FadeInView>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>STUDENT PORTAL</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textMuted}
+              />
+            </View>
+
+            <Text style={styles.cardTitle}>Student Portal</Text>
+            <Text style={styles.cardDescription}>
+              For enrolled DESPU students. Access class broadcasts, encrypted
+              DMs, schedules, and your Digital Student ID.
+            </Text>
+
+            <View style={styles.emailHintBox}>
+              <Ionicons
+                name="mail-outline"
+                size={14}
+                color={Colors.primary}
+              />
+              <Text style={styles.emailHintText}>PRN@despu.edu.in</Text>
+            </View>
+          </Pressable>
 
           {/* Faculty & Staff Portal Card */}
-          <FadeInView index={2}>
-            <ScalePressable
-              haptic
-              style={[styles.card, styles.facultyCard]}
-              onPress={() => router.push("/faculty-login")}
-            >
-              <View style={styles.cardTopRow}>
-                <View style={[styles.cardIconBox, styles.facultyIconBox]}>
-                  <Ionicons
-                    name="briefcase-outline"
-                    size={28}
-                    color={Colors.faculty}
-                  />
-                </View>
-                <View style={[styles.badge, styles.facultyBadge]}>
-                  <Text style={[styles.badgeText, styles.facultyBadgeText]}>
-                    FACULTY & STAFF
-                  </Text>
-                </View>
+          <Pressable
+            style={({ pressed }) => [
+              styles.card,
+              styles.facultyCard,
+              pressed && styles.facultyCardPressed,
+            ]}
+            onPress={() => router.push("/faculty-login")}
+          >
+            <View style={styles.cardTopRow}>
+              <View style={[styles.cardIconBox, styles.facultyIconBox]}>
                 <Ionicons
-                  name="chevron-forward"
-                  size={20}
-                  color={Colors.textMuted}
+                  name="briefcase-outline"
+                  size={28}
+                  color={Colors.faculty}
                 />
               </View>
-
-              <Text style={styles.cardTitle}>Faculty & Staff Portal</Text>
-              <Text style={styles.cardDescription}>
-                Teaching, Non-Teaching, HODs, Deans, and Leadership. Manage
-                broadcasts, student DM privacy, and campus operations.
-              </Text>
-
-              <View style={[styles.emailHintBox, styles.facultyEmailHintBox]}>
-                <Ionicons
-                  name="mail-outline"
-                  size={14}
-                  color={Colors.facultyLight}
-                />
-                <Text
-                  style={[styles.emailHintText, styles.facultyEmailHintText]}
-                >
-                  fname.lname@despu.edu.in
+              <View style={[styles.badge, styles.facultyBadge]}>
+                <Text style={[styles.badgeText, styles.facultyBadgeText]}>
+                  FACULTY & STAFF
                 </Text>
               </View>
-            </ScalePressable>
-          </FadeInView>
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={Colors.textMuted}
+              />
+            </View>
+
+            <Text style={styles.cardTitle}>Faculty & Staff Portal</Text>
+            <Text style={styles.cardDescription}>
+              Teaching, Non-Teaching, HODs, Deans, and Leadership. Manage
+              broadcasts, student DM privacy, and campus operations.
+            </Text>
+
+            <View style={[styles.emailHintBox, styles.facultyEmailHintBox]}>
+              <Ionicons
+                name="mail-outline"
+                size={14}
+                color={Colors.facultyLight}
+              />
+              <Text
+                style={[styles.emailHintText, styles.facultyEmailHintText]}
+              >
+                fname.lname@despu.edu.in
+              </Text>
+            </View>
+          </Pressable>
         </View>
 
         {/* Bottom Note */}

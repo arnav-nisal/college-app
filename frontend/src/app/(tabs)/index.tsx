@@ -4,7 +4,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
-import { FadeInView, ScalePressable } from "../../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
 
 export default function HomeScreen() {
@@ -59,7 +58,7 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/* Welcome Hero Card */}
-        <FadeInView index={0} style={styles.greetingCard}>
+        <View style={styles.greetingCard}>
           <Text style={styles.greetingOverline}>
             {isFaculty ? "FACULTY & STAFF WORKSPACE" : "STUDENT WORKSPACE"}
           </Text>
@@ -68,13 +67,15 @@ export default function HomeScreen() {
             <Text style={styles.userNameHighlight}>{firstName}</Text>
           </Text>
           <Text style={styles.greetingSubtext}>{subtitleText}</Text>
-        </FadeInView>
+        </View>
 
         {/* Quick Actions */}
-        <FadeInView index={1} style={styles.quickGrid}>
-          <ScalePressable
-            haptic
-            style={styles.quickTile}
+        <View style={styles.quickGrid}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.quickTile,
+              pressed && styles.pressed,
+            ]}
             onPress={() => router.push("/(tabs)/messages")}
           >
             <View
@@ -92,11 +93,13 @@ export default function HomeScreen() {
             <Text style={styles.quickSubtitle}>
               Groups, broadcasts & E2EE DMs
             </Text>
-          </ScalePressable>
+          </Pressable>
 
-          <ScalePressable
-            haptic
-            style={styles.quickTile}
+          <Pressable
+            style={({ pressed }) => [
+              styles.quickTile,
+              pressed && styles.pressed,
+            ]}
             onPress={() => router.push("/(tabs)/profile")}
           >
             <View
@@ -122,11 +125,11 @@ export default function HomeScreen() {
             <Text style={styles.quickSubtitle}>
               {isFaculty ? "Credentials & DM controls" : "PRN & academic card"}
             </Text>
-          </ScalePressable>
-        </FadeInView>
+          </Pressable>
+        </View>
 
         {/* Upcoming Campus Feed Preview */}
-        <FadeInView index={2} style={styles.moduleCard}>
+        <View style={styles.moduleCard}>
           <View style={styles.moduleHeader}>
             <View style={styles.moduleBadge}>
               <Text style={styles.moduleBadgeText}>UPCOMING MODULE</Text>
@@ -142,7 +145,7 @@ export default function HomeScreen() {
             Department highlights, club events, research showcases, and
             campus-wide photo updates will appear here in the next release.
           </Text>
-        </FadeInView>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );

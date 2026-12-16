@@ -19,7 +19,6 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
 import { ApiError } from "../services/api";
-import { FadeInView, ScalePressable } from "../components/Motion";
 import { CardElevation, Colors, Radii, Typography } from "../constants/theme";
 
 const IS_DEMO_ENABLED =
@@ -160,7 +159,7 @@ export default function FacultyLoginScreen() {
         </View>
 
         {/* Top Header & Emblem */}
-        <FadeInView index={0} style={styles.header}>
+        <View style={styles.header}>
           <View style={styles.emblemContainer}>
             <Ionicons name="briefcase" size={38} color={Colors.faculty} />
           </View>
@@ -176,7 +175,7 @@ export default function FacultyLoginScreen() {
               </View>
             ))}
           </View>
-        </FadeInView>
+        </View>
 
         {/* Dismissible Error Banner */}
         {errorMessage && (
@@ -194,7 +193,7 @@ export default function FacultyLoginScreen() {
         )}
 
         {/* Feature Highlights */}
-        <FadeInView index={1} style={styles.highlightsContainer}>
+        <View style={styles.highlightsContainer}>
           <View style={styles.highlightRow}>
             <View style={styles.highlightIcon}>
               <Ionicons name="megaphone" size={18} color={Colors.faculty} />
@@ -238,14 +237,14 @@ export default function FacultyLoginScreen() {
               </Text>
             </View>
           </View>
-        </FadeInView>
+        </View>
 
         {/* Sign In Action Area */}
-        <FadeInView index={2} style={styles.actionSection}>
-          <ScalePressable
-            haptic
-            style={[
+        <View style={styles.actionSection}>
+          <Pressable
+            style={({ pressed }) => [
               styles.googleButton,
+              pressed && styles.buttonPressed,
               busy && styles.buttonDisabled,
             ]}
             onPress={handleGoogleSignIn}
@@ -265,14 +264,14 @@ export default function FacultyLoginScreen() {
                 </Text>
               </>
             )}
-          </ScalePressable>
+          </Pressable>
 
           {IS_DEMO_ENABLED && (
             <>
-              <ScalePressable
-                haptic
-                style={[
+              <Pressable
+                style={({ pressed }) => [
                   styles.demoButton,
+                  pressed && styles.buttonPressed,
                   busy && styles.buttonDisabled,
                 ]}
                 onPress={() => void handleDemoLogin(false)}
@@ -295,7 +294,7 @@ export default function FacultyLoginScreen() {
                     </View>
                   </>
                 )}
-              </ScalePressable>
+              </Pressable>
 
               <Pressable
                 style={({ pressed }) => [
@@ -318,7 +317,7 @@ export default function FacultyLoginScreen() {
             <Text style={styles.boldText}>fname.lname@despu.edu.in</Text>{" "}
             credentials. Student PRN accounts must use the Student Portal.
           </Text>
-        </FadeInView>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
