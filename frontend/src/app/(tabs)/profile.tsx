@@ -19,7 +19,11 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../context/AuthContext";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
-import { ApiError, testPushNotification } from "../../services/api";
+import {
+  ApiError,
+  testPushNotification,
+  updateChatPrivacySettings,
+} from "../../services/api";
 import {
   getPushDiagnostics,
   PushDiagnostics,
@@ -34,7 +38,12 @@ import {
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, updateProfile, signOut } = useAuth();
+  const {
+    user,
+    updateProfile,
+    setHideNotificationPreviewsLocal,
+    signOut,
+  } = useAuth();
   const isFaculty = user?.account_type === "faculty";
   const fp = user?.faculty_profile;
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -59,6 +68,7 @@ export default function ProfileScreen() {
 
   // Direct messaging toggle state
   const [isTogglingDm, setIsTogglingDm] = useState(false);
+  const [isTogglingPrivacy, setIsTogglingPrivacy] = useState(false);
 
   // Push diagnostics & test state
   const [pushDiag, setPushDiag] = useState<PushDiagnostics>(() =>
@@ -614,6 +624,55 @@ export default function ProfileScreen() {
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
               <View style={styles.prefIconBox}>
+                <Ionicons name="eye-off-outline" size={18} color="#38BDF8" />
+              </View>
+              <View style={styles.prefTextGroup}>
+                <Text style={styles.preferenceTitle}>
+                  Hide message previews on lock screen
+                </Text>
+                <Text style={styles.preferenceSubtitle}>
+                  Show only sender name in push notifications
+                </Text>
+              </View>
+            </View>
+            <Switch
+              value={Boolean(user?.hide_notification_previews)}
+              onValueChange={async (nextVal) => {
+                if (isTogglingPrivacy) return;
+                setIsTogglingPrivacy(true);
+                setHideNotificationPreviewsLocal(nextVal);
+                try {
+                  const res = await updateChatPrivacySettings({
+                    hide_notification_previews: nextVal,
+                  });
+                  setHideNotificationPreviewsLocal(
+                    res.hide_notification_previews
+                  );
+                } catch (err) {
+                  setHideNotificationPreviewsLocal(!nextVal);
+                  Alert.alert(
+                    "Privacy Setting Error",
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to update notification privacy setting."
+                  );
+                } finally {
+                  setIsTogglingPrivacy(false);
+                }
+              }}
+              disabled={isTogglingPrivacy}
+              trackColor={{ false: "#1E293B", true: "rgba(56, 189, 248, 0.4)" }}
+              thumbColor={
+                user?.hide_notification_previews ? "#38BDF8" : "#64748B"
+              }
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.preferenceRow}>
+            <View style={styles.preferenceLeft}>
+              <View style={styles.prefIconBox}>
                 <Ionicons
                   name="notifications-outline"
                   size={18}
@@ -667,7 +726,7 @@ export default function ProfileScreen() {
                       Moderation Reports
                     </Text>
                     <Text style={styles.preferenceSubtitle}>
-                      Review cryptographically verified message disclosures
+                      Review safety reports & isolated message snapshots
                     </Text>
                   </View>
                 </View>

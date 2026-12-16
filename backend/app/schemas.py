@@ -49,6 +49,7 @@ class UserOut(BaseModel):
     division: str | None = None
     bio: str | None = None
     dm_enabled: bool
+    hide_notification_previews: bool = False
     is_profile_complete: bool
     created_at: datetime
     updated_at: datetime

@@ -7,7 +7,6 @@ import type {
 // Pure in-memory fallback for Web where expo-sqlite WASM is not bundled
 const webConvCache = new Map<string, ConversationItem[]>();
 const webMsgCache = new Map<string, ChatMessage[]>();
-const webKeyCache = new Map<string, string>();
 
 export async function initChatDb(): Promise<void> {
   // No-op on web
@@ -109,25 +108,9 @@ export async function getCachedMessages(
   return (webMsgCache.get(conversationId) ?? []).slice(0, limit);
 }
 
-export async function upsertPublicKey(
-  userId: string,
-  publicKey: string,
-  _updatedAt: string
-): Promise<void> {
-  void _updatedAt;
-  webKeyCache.set(userId, publicKey);
-}
-
-export async function getCachedPublicKey(
-  userId: string
-): Promise<string | null> {
-  return webKeyCache.get(userId) ?? null;
-}
-
 export async function clearChatCache(): Promise<void> {
   webConvCache.clear();
   webMsgCache.clear();
-  webKeyCache.clear();
 }
 
 export async function deleteCachedMessage(messageId: string): Promise<void> {
@@ -142,23 +125,19 @@ export async function deleteCachedMessage(messageId: string): Promise<void> {
 export async function markCachedMessageDeleted(
   messageId: string,
   deletedAt: string,
-  deletedBy: string
+  _deletedBy?: string
 ): Promise<void> {
+  void _deletedBy;
   for (const [convId, list] of webMsgCache.entries()) {
     const idx = list.findIndex((m) => m.id === messageId);
     if (idx >= 0) {
       const updated = [...list];
       updated[idx] = {
         ...updated[idx],
-        body: null,
-        body_ciphertext: "",
-        wrapped_msg_key: null,
-        key_nonce: null,
-        body_nonce: null,
-        franking_tag: null,
-        attachments: [],
-        deleted_at: deletedAt,
-        deleted_by: deletedBy,
+        plaintext: null,
+        is_deleted: true,
+        deleted_for_everyone_at: deletedAt,
+        reactions: [],
       };
       webMsgCache.set(convId, updated);
     }

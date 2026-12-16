@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
-from uuid import UUID
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,9 +9,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user, require_roles
+from app.auth import get_current_user
 from app.database import get_db
 from app.models import (
+    AdminAuditLog,
     Conversation,
     ConversationMember,
     FacultyProfile,
@@ -20,15 +21,16 @@ from app.models import (
     MessageReaction,
     MessageReport,
     User,
-    UserKey,
-    UserKeyBackup,
     UserPushToken,
 )
 from app.schemas import FacultyLevelUpdateRequest, UserOut
 from chat_crypto import (
-    decrypt_server_message,
-    encrypt_server_message,
-    verify_franking_tag,
+    decrypt_message_body,
+    decrypt_report_snapshot,
+    encrypt_message_body,
+    encrypt_report_snapshot,
+    generate_wrapped_dek,
+    unwrap_dek,
 )
 from chat_push import build_expo_push_messages, send_expo_push_notifications
 from chat_realtime import chat_realtime_manager
@@ -46,48 +48,13 @@ _REACTION_ORDER = {emoji: idx for idx, emoji in enumerate(ALLOWED_REACTION_EMOJI
 # ---------------------------------------------------------------------------
 
 
-class PublicKeyUpsertRequest(BaseModel):
-    public_key: str = Field(..., min_length=1, max_length=8192)
-
-
-class PublicKeyOut(BaseModel):
-    user_id: UUID
-    public_key: str
-    updated_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class KeyBackupUpsertRequest(BaseModel):
-    method: Literal["pin", "passkey_prf"]
-    wrapped_private_key: str = Field(..., min_length=1, max_length=16384)
-    salt: str = Field(..., min_length=1, max_length=512)
-    prf_credential_id: str | None = Field(default=None, max_length=1024)
-
-
-class KeyBackupOut(BaseModel):
-    id: UUID
-    user_id: UUID
-    method: Literal["pin", "passkey_prf"]
-    wrapped_private_key: str
-    salt: str
-    prf_credential_id: str | None = None
-    created_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class KeyBackupListOut(BaseModel):
-    backups: list[KeyBackupOut]
-
-
 class UserSearchResultOut(BaseModel):
     id: UUID
     name: str
     email: str
     role: str
+    account_type: str = "student"
     dm_enabled: bool
-    has_public_key: bool
 
 
 class UserSearchListOut(BaseModel):
@@ -100,6 +67,14 @@ class DmSettingsPatchRequest(BaseModel):
 
 class DmSettingsOut(BaseModel):
     dm_enabled: bool
+
+
+class PrivacySettingsPatchRequest(BaseModel):
+    hide_notification_previews: bool
+
+
+class PrivacySettingsOut(BaseModel):
+    hide_notification_previews: bool
 
 
 class CreateDmRequest(BaseModel):
@@ -129,22 +104,25 @@ class ReactionSummaryOut(BaseModel):
     reacted_by_me: bool
 
 
+class ReplyPreviewOut(BaseModel):
+    id: UUID
+    sender_id: UUID
+    sender_name: str | None = None
+    plaintext: str | None = None
+    is_deleted: bool = False
+
+
 class MessageOut(BaseModel):
     id: UUID
     conversation_id: UUID
     sender_id: UUID
-    is_e2ee: bool
-    body: str | None = None
-    body_ciphertext: str
-    wrapped_msg_key: str | None = None
-    key_nonce: str | None = None
-    body_nonce: str | None = None
-    franking_tag: str | None = None
-    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    sender_name: str | None = None
+    plaintext: str | None = None
     reply_to_id: UUID | None = None
+    reply_to: ReplyPreviewOut | None = None
+    is_deleted: bool = False
     delivered_at: datetime | None = None
-    deleted_at: datetime | None = None
-    deleted_by: UUID | None = None
+    deleted_for_everyone_at: datetime | None = None
     reactions: list[ReactionSummaryOut] = Field(default_factory=list)
     created_at: datetime
 
@@ -203,7 +181,6 @@ class UpdateMemberRoleRequest(BaseModel):
 class ConversationOut(BaseModel):
     id: UUID
     type: Literal["dm", "group", "broadcast"]
-    is_e2ee: bool
     title: str | None = None
     created_by: UUID
     created_at: datetime
@@ -218,6 +195,7 @@ class ConversationOut(BaseModel):
     peer_dm_enabled: bool = True
     peer_is_online: bool = False
     peer_last_read_at: datetime | None = None
+    last_message_preview: str | None = None
     latest_message: MessageOut | None = None
 
 
@@ -231,15 +209,7 @@ class ReadReceiptOut(BaseModel):
 
 
 class SendMessageRequest(BaseModel):
-    # Used for non-E2EE group/broadcast messages
-    plaintext: str | None = Field(default=None, max_length=10000)
-    # Used for E2EE 1-on-1 DM messages
-    body_ciphertext: str | None = Field(default=None, max_length=32768)
-    wrapped_msg_key: str | None = Field(default=None, max_length=4096)
-    key_nonce: str | None = Field(default=None, max_length=512)
-    body_nonce: str | None = Field(default=None, max_length=512)
-    franking_tag: str | None = Field(default=None, max_length=256)
-    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    plaintext: str = Field(..., max_length=10000)
     reply_to_id: UUID | None = None
 
 
@@ -248,33 +218,43 @@ class MessageListOut(BaseModel):
     next_cursor: str | None = None
 
 
+ReportCategory = Literal[
+    "harassment_bullying", "threats_violence", "abusive_explicit"
+]
+ReportStatus = Literal["pending", "reviewed", "dismissed", "action_taken"]
+
+
 class CreateReportRequest(BaseModel):
     message_id: UUID
-    reason: str = Field(..., min_length=1, max_length=2000)
-    revealed_plaintext: str | None = Field(default=None, max_length=10000)
-    reveal_key_b64: str | None = Field(default=None, max_length=512)
+    category: ReportCategory
+    reason_text: str = Field(..., max_length=2000)
 
 
-class MessageReportOut(BaseModel):
+class ReportOut(BaseModel):
     id: UUID
     reporter_id: UUID
+    reporter_name: str
+    reporter_email: str
     reported_user_id: UUID
+    reported_user_name: str
+    reported_user_email: str
+    conversation_id: UUID
     message_id: UUID
-    revealed_plaintext: str
-    is_cryptographically_verified: bool
-    reason: str
-    status: str
+    category: ReportCategory
+    reason_text: str
+    snapshot_plaintext: str
+    status: ReportStatus
+    reviewed_by: UUID | None = None
+    reviewed_at: datetime | None = None
     created_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class ReportListOut(BaseModel):
-    reports: list[MessageReportOut]
+    reports: list[ReportOut]
 
 
 class UpdateReportStatusRequest(BaseModel):
-    status: Literal["pending", "reviewed", "resolved"]
+    status: Literal["reviewed", "dismissed", "action_taken"]
 
 
 class DeleteMessageOut(BaseModel):
@@ -346,67 +326,108 @@ async def _build_reactions_map(
     return result
 
 
+def _unwrap_conversation_dek(conv: Conversation) -> bytes:
+    """Unwrap the 32-byte AES-256-GCM conversation DEK."""
+    if not conv.encrypted_dek or not conv.dek_nonce:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Conversation encryption key is missing",
+        )
+    try:
+        return unwrap_dek(str(conv.id), conv.encrypted_dek, conv.dek_nonce)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to unwrap conversation encryption key",
+        ) from exc
+
+
+def _decrypt_message_text(msg: Message, dek: bytes) -> str | None:
+    """Decrypt a non-deleted Message row using the conversation's unwrapped DEK."""
+    if msg.deleted_for_everyone_at is not None:
+        return None
+    if not msg.body_nonce:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Corrupted message missing nonce",
+        )
+    try:
+        return decrypt_message_body(
+            dek,
+            str(msg.conversation_id),
+            str(msg.id),
+            str(msg.sender_id),
+            msg.body_ciphertext,
+            msg.body_nonce,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to decrypt conversation message",
+        ) from exc
+
+
+def _build_reply_preview(
+    reply_msg: Message | None,
+    sender_names: dict[UUID, str],
+    dek: bytes,
+) -> ReplyPreviewOut | None:
+    if reply_msg is None:
+        return None
+    if reply_msg.deleted_for_everyone_at is not None:
+        return ReplyPreviewOut(
+            id=reply_msg.id,
+            sender_id=reply_msg.sender_id,
+            sender_name=sender_names.get(reply_msg.sender_id),
+            plaintext=None,
+            is_deleted=True,
+        )
+    text = _decrypt_message_text(reply_msg, dek)
+    return ReplyPreviewOut(
+        id=reply_msg.id,
+        sender_id=reply_msg.sender_id,
+        sender_name=sender_names.get(reply_msg.sender_id),
+        plaintext=text[:240] if text is not None else None,
+        is_deleted=False,
+    )
+
+
 def _serialize_message(
-    msg: Message, reactions: list[ReactionSummaryOut] | None = None
+    msg: Message,
+    *,
+    plaintext: str | None = None,
+    sender_name: str | None = None,
+    reply_to: ReplyPreviewOut | None = None,
+    reactions: list[ReactionSummaryOut] | None = None,
 ) -> MessageOut:
-    """Serialize a Message ORM row; decrypt server-side only when is_e2ee=False."""
-    if msg.deleted_at is not None:
+    """Serialize a unified envelope-encrypted Message ORM row."""
+    if msg.deleted_for_everyone_at is not None:
         return MessageOut(
             id=msg.id,
             conversation_id=msg.conversation_id,
             sender_id=msg.sender_id,
-            is_e2ee=msg.is_e2ee,
-            body=None,
-            body_ciphertext="",
-            wrapped_msg_key=None,
-            key_nonce=None,
-            body_nonce=None,
-            franking_tag=None,
-            attachments=[],
+            sender_name=sender_name,
+            plaintext=None,
             reply_to_id=msg.reply_to_id,
+            reply_to=None,
+            is_deleted=True,
             delivered_at=msg.delivered_at,
-            deleted_at=msg.deleted_at,
-            deleted_by=msg.deleted_by,
+            deleted_for_everyone_at=msg.deleted_for_everyone_at,
             reactions=[],
             created_at=msg.created_at,
         )
-
-    plaintext_body: str | None = None
-    if not msg.is_e2ee:
-        if not msg.body_nonce:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Corrupted group message missing nonce",
-            )
-        try:
-            plaintext_body = decrypt_server_message(
-                msg.body_ciphertext,
-                msg.body_nonce,
-                msg.conversation_id,
-                msg.sender_id,
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to decrypt server-encrypted message",
-            ) from exc
 
     return MessageOut(
         id=msg.id,
         conversation_id=msg.conversation_id,
         sender_id=msg.sender_id,
-        is_e2ee=msg.is_e2ee,
-        body=plaintext_body,
-        body_ciphertext=msg.body_ciphertext,
-        wrapped_msg_key=msg.wrapped_msg_key,
-        key_nonce=msg.key_nonce,
-        body_nonce=msg.body_nonce,
-        franking_tag=msg.franking_tag,
-        attachments=list(msg.attachments or []),
+        sender_name=sender_name,
+        plaintext=plaintext,
         reply_to_id=msg.reply_to_id,
+        reply_to=reply_to,
+        is_deleted=False,
         delivered_at=msg.delivered_at,
-        deleted_at=msg.deleted_at,
-        deleted_by=msg.deleted_by,
+        deleted_for_everyone_at=None,
         reactions=reactions if reactions is not None else [],
         created_at=msg.created_at,
     )
@@ -525,93 +546,8 @@ def _normalize_utc(dt: datetime) -> datetime:
 
 
 # ---------------------------------------------------------------------------
-# Keys & Multi-Method Backups
+# User Directory & Privacy Settings
 # ---------------------------------------------------------------------------
-
-
-@router.put("/keys", response_model=PublicKeyOut)
-async def upsert_public_key(
-    body: PublicKeyUpsertRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    res = await db.execute(
-        select(UserKey).where(UserKey.user_id == current_user.id)
-    )
-    existing = res.scalar_one_or_none()
-    now = datetime.now(timezone.utc)
-    if existing is not None:
-        existing.public_key = body.public_key.strip()
-        existing.updated_at = now
-        key_row = existing
-    else:
-        key_row = UserKey(
-            user_id=current_user.id,
-            public_key=body.public_key.strip(),
-            updated_at=now,
-        )
-        db.add(key_row)
-
-    await db.commit()
-    await db.refresh(key_row)
-    return key_row
-
-
-@router.put("/keys/backup", response_model=KeyBackupOut)
-async def upsert_key_backup(
-    body: KeyBackupUpsertRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    res = await db.execute(
-        select(UserKeyBackup).where(
-            UserKeyBackup.user_id == current_user.id,
-            UserKeyBackup.method == body.method,
-        )
-    )
-    existing = res.scalar_one_or_none()
-    if existing is not None:
-        existing.wrapped_private_key = body.wrapped_private_key
-        existing.salt = body.salt
-        existing.prf_credential_id = body.prf_credential_id
-        backup_row = existing
-    else:
-        backup_row = UserKeyBackup(
-            user_id=current_user.id,
-            method=body.method,
-            wrapped_private_key=body.wrapped_private_key,
-            salt=body.salt,
-            prf_credential_id=body.prf_credential_id,
-        )
-        db.add(backup_row)
-
-    await db.commit()
-    await db.refresh(backup_row)
-    return backup_row
-
-
-@router.get("/keys/backup", response_model=KeyBackupListOut)
-async def list_my_key_backups(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    allowed = await chat_realtime_manager.check_rate_limit(
-        f"rl:key_backup:{current_user.id}",
-        limit=10,
-        window_seconds=15 * 60,
-    )
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many key backup requests. Please wait 15 minutes and try again.",
-        )
-
-    res = await db.execute(
-        select(UserKeyBackup)
-        .where(UserKeyBackup.user_id == current_user.id)
-        .order_by(UserKeyBackup.created_at.asc())
-    )
-    return KeyBackupListOut(backups=list(res.scalars().all()))
 
 
 @router.get("/users/search", response_model=UserSearchListOut)
@@ -622,11 +558,7 @@ async def search_chat_users(
     db: AsyncSession = Depends(get_db),
 ):
     term = q.strip()
-    stmt = (
-        select(User, UserKey.user_id)
-        .outerjoin(UserKey, UserKey.user_id == User.id)
-        .where(User.id != current_user.id)
-    )
+    stmt = select(User).where(User.id != current_user.id)
     if term:
         escaped = (
             term.replace("\\", "\\\\")
@@ -643,7 +575,7 @@ async def search_chat_users(
         )
 
     stmt = stmt.order_by(User.full_name.asc()).limit(limit)
-    rows = (await db.execute(stmt)).all()
+    users = list((await db.execute(stmt)).scalars().all())
     return UserSearchListOut(
         users=[
             UserSearchResultOut(
@@ -651,33 +583,12 @@ async def search_chat_users(
                 name=usr.full_name,
                 email=usr.email,
                 role=usr.role,
+                account_type=usr.account_type,
                 dm_enabled=usr.dm_enabled,
-                has_public_key=key_uid is not None,
             )
-            for usr, key_uid in rows
+            for usr in users
         ]
     )
-
-
-@router.get("/keys/{user_id}", response_model=PublicKeyOut)
-async def get_user_public_key(
-    user_id: UUID,
-    _: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    res = await db.execute(select(UserKey).where(UserKey.user_id == user_id))
-    key_row = res.scalar_one_or_none()
-    if key_row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Public key not found for user",
-        )
-    return key_row
-
-
-# ---------------------------------------------------------------------------
-# Privacy Settings
-# ---------------------------------------------------------------------------
 
 
 async def broadcast_dm_status_for_user(
@@ -726,6 +637,20 @@ async def update_dm_settings(
     await db.refresh(current_user)
     await broadcast_dm_status_for_user(db, current_user)
     return DmSettingsOut(dm_enabled=current_user.dm_enabled)
+
+
+@router.patch("/settings/privacy", response_model=PrivacySettingsOut)
+async def update_privacy_settings(
+    body: PrivacySettingsPatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    current_user.hide_notification_previews = body.hide_notification_previews
+    await db.commit()
+    await db.refresh(current_user)
+    return PrivacySettingsOut(
+        hide_notification_previews=current_user.hide_notification_previews
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -801,9 +726,32 @@ async def list_conversations(
     }
     latest_reactions_map = await _build_reactions_map(
         db,
-        [m.id for m in latest_by_conv.values() if m.deleted_at is None],
+        [
+            m.id
+            for m in latest_by_conv.values()
+            if m.deleted_for_everyone_at is None
+        ],
         current_user.id,
     )
+
+    sender_names: dict[UUID, str] = {
+        usr.id: usr.full_name for _, usr in members_rows
+    }
+    missing_sender_ids = {
+        m.sender_id
+        for m in latest_by_conv.values()
+        if m.sender_id not in sender_names
+    }
+    if missing_sender_ids:
+        extra_senders = (
+            await db.execute(
+                select(User.id, User.full_name).where(
+                    User.id.in_(missing_sender_ids)
+                )
+            )
+        ).all()
+        for uid, fname in extra_senders:
+            sender_names[uid] = fname
 
     # Fetch unread counts (visible messages newer than caller's last_read_at, excluding self)
     my_member_alias = ConversationMember
@@ -820,7 +768,7 @@ async def list_conversations(
             Message.conversation_id.in_(conv_ids),
             Message.created_at > my_member_alias.last_read_at,
             Message.sender_id != current_user.id,
-            Message.deleted_at.is_(None),
+            Message.deleted_for_everyone_at.is_(None),
             ~Message.id.in_(hidden_subq),
         )
         .group_by(Message.conversation_id)
@@ -871,19 +819,26 @@ async def list_conversations(
                     break
 
         latest_msg = latest_by_conv.get(conv.id)
-        serialized_latest = (
-            _serialize_message(
-                latest_msg, latest_reactions_map.get(latest_msg.id, [])
+        serialized_latest: MessageOut | None = None
+        last_preview: str | None = None
+        if latest_msg is not None:
+            latest_plaintext: str | None = None
+            if latest_msg.deleted_for_everyone_at is None:
+                conv_dek = _unwrap_conversation_dek(conv)
+                latest_plaintext = _decrypt_message_text(latest_msg, conv_dek)
+                if latest_plaintext is not None:
+                    last_preview = " ".join(latest_plaintext.split())[:120]
+            serialized_latest = _serialize_message(
+                latest_msg,
+                plaintext=latest_plaintext,
+                sender_name=sender_names.get(latest_msg.sender_id),
+                reactions=latest_reactions_map.get(latest_msg.id, []),
             )
-            if latest_msg is not None
-            else None
-        )
 
         results.append(
             ConversationOut(
                 id=conv.id,
                 type=conv.type,  # type: ignore[arg-type]
-                is_e2ee=conv.is_e2ee,
                 title=conv.title,
                 created_by=conv.created_by,
                 created_at=conv.created_at,
@@ -898,6 +853,7 @@ async def list_conversations(
                 peer_dm_enabled=peer_dm_enabled,
                 peer_is_online=peer_is_online,
                 peer_last_read_at=peer_last_read_at,
+                last_message_preview=last_preview,
                 latest_message=serialized_latest,
             )
         )
@@ -969,10 +925,14 @@ async def get_or_create_dm(
 
     if existing_conv is None:
         now = datetime.now(timezone.utc)
+        conv_id = uuid4()
+        encrypted_dek, dek_nonce = generate_wrapped_dek(str(conv_id))
         existing_conv = Conversation(
+            id=conv_id,
             type="dm",
-            is_e2ee=True,
             title=None,
+            encrypted_dek=encrypted_dek,
+            dek_nonce=dek_nonce,
             created_by=current_user.id,
             created_at=now,
         )
@@ -1025,7 +985,7 @@ async def get_or_create_dm(
                 Message.conversation_id == existing_conv.id,
                 Message.created_at > my_member.last_read_at,
                 Message.sender_id != current_user.id,
-                Message.deleted_at.is_(None),
+                Message.deleted_for_everyone_at.is_(None),
                 ~Message.id.in_(hidden_subq),
             )
         )
@@ -1051,13 +1011,33 @@ async def get_or_create_dm(
     peer_is_online = await chat_realtime_manager.is_user_online(recipient.id)
     latest_reactions = (
         await _build_reactions_map(db, [latest_msg.id], current_user.id)
-        if latest_msg is not None and latest_msg.deleted_at is None
+        if latest_msg is not None and latest_msg.deleted_for_everyone_at is None
         else {}
     )
+    serialized_latest: MessageOut | None = None
+    last_preview: str | None = None
+    if latest_msg is not None:
+        latest_plaintext: str | None = None
+        if latest_msg.deleted_for_everyone_at is None:
+            conv_dek = _unwrap_conversation_dek(existing_conv)
+            latest_plaintext = _decrypt_message_text(latest_msg, conv_dek)
+            if latest_plaintext is not None:
+                last_preview = " ".join(latest_plaintext.split())[:120]
+        sender_name = (
+            current_user.full_name
+            if latest_msg.sender_id == current_user.id
+            else recipient.full_name
+        )
+        serialized_latest = _serialize_message(
+            latest_msg,
+            plaintext=latest_plaintext,
+            sender_name=sender_name,
+            reactions=latest_reactions.get(latest_msg.id, []),
+        )
+
     return ConversationOut(
         id=existing_conv.id,
         type="dm",
-        is_e2ee=existing_conv.is_e2ee,
         title=existing_conv.title,
         created_by=existing_conv.created_by,
         created_at=existing_conv.created_at,
@@ -1080,13 +1060,8 @@ async def get_or_create_dm(
         peer_dm_enabled=bool(recipient.dm_enabled),
         peer_is_online=peer_is_online,
         peer_last_read_at=peer_member.last_read_at,
-        latest_message=(
-            _serialize_message(
-                latest_msg, latest_reactions.get(latest_msg.id, [])
-            )
-            if latest_msg is not None
-            else None
-        ),
+        last_message_preview=last_preview,
+        latest_message=serialized_latest,
     )
 
 
@@ -1132,10 +1107,14 @@ async def create_group_or_broadcast(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Conversation title cannot be empty",
         )
+    conv_id = uuid4()
+    encrypted_dek, dek_nonce = generate_wrapped_dek(str(conv_id))
     conv = Conversation(
+        id=conv_id,
         type=body.type,
-        is_e2ee=False,
         title=clean_title,
+        encrypted_dek=encrypted_dek,
+        dek_nonce=dek_nonce,
         created_by=current_user.id,
         created_at=now,
     )
@@ -1182,7 +1161,6 @@ async def create_group_or_broadcast(
     return ConversationOut(
         id=conv.id,
         type=conv.type,  # type: ignore[arg-type]
-        is_e2ee=conv.is_e2ee,
         title=conv.title,
         created_by=conv.created_by,
         created_at=conv.created_at,
@@ -1192,6 +1170,7 @@ async def create_group_or_broadcast(
         unread_count=0,
         member_count=len(members_to_add),
         peer=None,
+        last_message_preview=None,
         latest_message=None,
     )
 
@@ -1235,7 +1214,9 @@ async def list_messages(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await _get_conversation_and_membership(db, conversation_id, current_user.id)
+    conv, _ = await _get_conversation_and_membership(
+        db, conversation_id, current_user.id
+    )
 
     hidden_subq = select(MessageHiddenFor.message_id).where(
         MessageHiddenFor.user_id == current_user.id
@@ -1249,14 +1230,66 @@ async def list_messages(
 
     stmt = stmt.order_by(Message.created_at.desc()).limit(limit)
     rows = list((await db.execute(stmt)).scalars().all())
+    if not rows:
+        return MessageListOut(messages=[], next_cursor=None)
+
+    dek = _unwrap_conversation_dek(conv)
     reactions_map = await _build_reactions_map(
         db,
-        [row.id for row in rows if row.deleted_at is None],
+        [row.id for row in rows if row.deleted_for_everyone_at is None],
         current_user.id,
     )
-    serialized = [
-        _serialize_message(row, reactions_map.get(row.id, [])) for row in rows
-    ]
+
+    rows_by_id: dict[UUID, Message] = {r.id: r for r in rows}
+    missing_reply_ids = {
+        r.reply_to_id
+        for r in rows
+        if r.reply_to_id is not None and r.reply_to_id not in rows_by_id
+    }
+    if missing_reply_ids:
+        extra_replies = (
+            await db.execute(
+                select(Message).where(
+                    Message.conversation_id == conversation_id,
+                    Message.id.in_(missing_reply_ids),
+                )
+            )
+        ).scalars().all()
+        for rm in extra_replies:
+            rows_by_id[rm.id] = rm
+
+    all_sender_ids = {m.sender_id for m in rows_by_id.values()}
+    sender_names: dict[UUID, str] = {}
+    if all_sender_ids:
+        sender_rows = (
+            await db.execute(
+                select(User.id, User.full_name).where(
+                    User.id.in_(all_sender_ids)
+                )
+            )
+        ).all()
+        sender_names = {uid: fname for uid, fname in sender_rows}
+
+    serialized: list[MessageOut] = []
+    for row in rows:
+        reply_preview: ReplyPreviewOut | None = None
+        if row.reply_to_id is not None and row.deleted_for_everyone_at is None:
+            reply_preview = _build_reply_preview(
+                rows_by_id.get(row.reply_to_id),
+                sender_names,
+                dek,
+            )
+        plaintext = _decrypt_message_text(row, dek)
+        serialized.append(
+            _serialize_message(
+                row,
+                plaintext=plaintext,
+                sender_name=sender_names.get(row.sender_id),
+                reply_to=reply_preview,
+                reactions=reactions_map.get(row.id, []),
+            )
+        )
+
     next_cursor = (
         rows[-1].created_at.isoformat() if len(rows) == limit else None
     )
@@ -1313,71 +1346,52 @@ async def send_message(
                 detail="Only authorized posters or faculty can post in broadcast channels",
             )
 
+    if not body.plaintext or not body.plaintext.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Message plaintext cannot be empty",
+        )
+
+    reply_parent: Message | None = None
+    reply_parent_sender_name: str | None = None
     if body.reply_to_id is not None:
-        reply_exists = (
+        reply_parent = (
             await db.execute(
-                select(Message.id).where(
+                select(Message).where(
                     Message.id == body.reply_to_id,
                     Message.conversation_id == conversation_id,
                 )
             )
         ).scalar_one_or_none()
-        if reply_exists is None:
+        if reply_parent is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Replied-to message not found in this conversation",
             )
+        reply_parent_sender_name = (
+            await db.execute(
+                select(User.full_name).where(User.id == reply_parent.sender_id)
+            )
+        ).scalar_one_or_none()
 
-    if conv.is_e2ee:
-        if (
-            not body.body_ciphertext
-            or not body.wrapped_msg_key
-            or not body.key_nonce
-            or not body.body_nonce
-            or not body.franking_tag
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    "E2EE messages require body_ciphertext, wrapped_msg_key, "
-                    "key_nonce, body_nonce, and franking_tag"
-                ),
-            )
-        msg = Message(
-            conversation_id=conv.id,
-            sender_id=current_user.id,
-            is_e2ee=True,
-            body_ciphertext=body.body_ciphertext,
-            wrapped_msg_key=body.wrapped_msg_key,
-            key_nonce=body.key_nonce,
-            body_nonce=body.body_nonce,
-            franking_tag=body.franking_tag,
-            attachments=body.attachments,
-            reply_to_id=body.reply_to_id,
-            created_at=datetime.now(timezone.utc),
-        )
-    else:
-        if not body.plaintext or not body.plaintext.strip():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="plaintext is required for group and broadcast messages",
-            )
-        ciphertext_b64, nonce_b64 = encrypt_server_message(
-            body.plaintext, conv.id, current_user.id
-        )
-        msg = Message(
-            conversation_id=conv.id,
-            sender_id=current_user.id,
-            is_e2ee=False,
-            body_ciphertext=ciphertext_b64,
-            wrapped_msg_key=None,
-            key_nonce=None,
-            body_nonce=nonce_b64,
-            franking_tag=None,
-            attachments=body.attachments,
-            reply_to_id=body.reply_to_id,
-            created_at=datetime.now(timezone.utc),
-        )
+    dek = _unwrap_conversation_dek(conv)
+    msg_id = uuid4()
+    body_ciphertext, body_nonce = encrypt_message_body(
+        dek,
+        str(conv.id),
+        str(msg_id),
+        str(current_user.id),
+        body.plaintext,
+    )
+    msg = Message(
+        id=msg_id,
+        conversation_id=conv.id,
+        sender_id=current_user.id,
+        body_ciphertext=body_ciphertext,
+        body_nonce=body_nonce,
+        reply_to_id=body.reply_to_id,
+        created_at=datetime.now(timezone.utc),
+    )
 
     # Mark delivered immediately if any recipient is currently online or has a registered push token
     other_member_ids = list(
@@ -1414,7 +1428,19 @@ async def send_message(
     await db.commit()
     await db.refresh(msg)
 
-    serialized = _serialize_message(msg)
+    reply_preview = _build_reply_preview(
+        reply_parent,
+        {reply_parent.sender_id: reply_parent_sender_name}
+        if reply_parent and reply_parent_sender_name
+        else {},
+        dek,
+    )
+    serialized = _serialize_message(
+        msg,
+        plaintext=body.plaintext,
+        sender_name=current_user.full_name,
+        reply_to=reply_preview,
+    )
     await chat_realtime_manager.publish_event(
         {
             "type": "new_message",
@@ -1426,11 +1452,16 @@ async def send_message(
     # Dispatch Expo push notifications asynchronously to unmuted offline members
     push_rows = (
         await db.execute(
-            select(ConversationMember.user_id, UserPushToken.expo_push_token)
+            select(
+                ConversationMember.user_id,
+                UserPushToken.expo_push_token,
+                User.hide_notification_previews,
+            )
             .join(
                 UserPushToken,
                 UserPushToken.user_id == ConversationMember.user_id,
             )
+            .join(User, User.id == ConversationMember.user_id)
             .where(
                 ConversationMember.conversation_id == conv.id,
                 ConversationMember.is_muted.is_(False),
@@ -1438,19 +1469,18 @@ async def send_message(
             )
         )
     ).all()
-    offline_tokens = [
-        tok
-        for uid, tok in push_rows
+    offline_recipients = [
+        (tok, bool(hide_previews))
+        for uid, tok, hide_previews in push_rows
         if not chat_realtime_manager.is_user_connected(uid)
     ]
-    if offline_tokens:
+    if offline_recipients:
         push_payloads = build_expo_push_messages(
-            offline_tokens,
+            offline_recipients,
             conversation_id=conv.id,
             conversation_title=conv.title,
             sender_name=current_user.full_name,
-            is_e2ee=conv.is_e2ee,
-            plaintext_preview=None if conv.is_e2ee else body.plaintext,
+            plaintext_preview=body.plaintext,
         )
         background_tasks.add_task(send_expo_push_notifications, push_payloads)
 
@@ -1512,31 +1542,27 @@ async def delete_message(
             detail="Only the sender (within 24h) or an admin can delete for everyone",
         )
 
-    if msg.deleted_at is None:
-        msg.deleted_at = now
-        msg.deleted_by = current_user.id
+    if msg.deleted_for_everyone_at is None:
+        msg.deleted_for_everyone_at = now
         msg.body_ciphertext = ""
-        msg.wrapped_msg_key = None
-        msg.key_nonce = None
-        msg.body_nonce = None
-        msg.franking_tag = None
-        msg.attachments = []
+        msg.body_nonce = ""
         await db.commit()
         await db.refresh(msg)
 
+    deleted_at_val = msg.deleted_for_everyone_at
     await chat_realtime_manager.publish_event(
         {
             "type": "message_deleted",
             "conversation_id": str(msg.conversation_id),
             "message_id": str(msg.id),
-            "deleted_at": msg.deleted_at.isoformat(),
+            "deleted_at": deleted_at_val.isoformat() if deleted_at_val else now.isoformat(),
             "deleted_by": str(current_user.id),
         }
     )
     return DeleteMessageOut(
         message_id=msg.id,
         scope="everyone",
-        deleted_at=msg.deleted_at,
+        deleted_at=msg.deleted_for_everyone_at,
     )
 
 
@@ -1566,7 +1592,7 @@ async def toggle_message_reaction(
     await _get_conversation_and_membership(
         db, msg.conversation_id, current_user.id
     )
-    if msg.deleted_at is not None:
+    if msg.deleted_for_everyone_at is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot react to a deleted message",
@@ -2053,13 +2079,48 @@ async def test_push_notification(
 
 
 # ---------------------------------------------------------------------------
-# Tamper-Proof Reporting & Superadmin Moderation
+# Safety Reporting & Superadmin Moderation
 # ---------------------------------------------------------------------------
+
+
+def _require_super_admin_level(user: User) -> None:
+    if user.access_level != 100:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Super Admin (level 100) can access this resource",
+        )
+
+
+def _serialize_report_out(
+    report: MessageReport,
+    users_by_id: dict[UUID, User],
+    snapshot_plaintext: str,
+) -> ReportOut:
+    reporter = users_by_id.get(report.reporter_id)
+    reported = users_by_id.get(report.reported_user_id)
+    return ReportOut(
+        id=report.id,
+        reporter_id=report.reporter_id,
+        reporter_name=reporter.full_name if reporter else "Unknown User",
+        reporter_email=reporter.email if reporter else "",
+        reported_user_id=report.reported_user_id,
+        reported_user_name=reported.full_name if reported else "Unknown User",
+        reported_user_email=reported.email if reported else "",
+        conversation_id=report.conversation_id,
+        message_id=report.message_id,
+        category=report.category,  # type: ignore[arg-type]
+        reason_text=report.reason_text,
+        snapshot_plaintext=snapshot_plaintext,
+        status=report.status,  # type: ignore[arg-type]
+        reviewed_by=report.reviewed_by,
+        reviewed_at=report.reviewed_at,
+        created_at=report.created_at,
+    )
 
 
 @router.post(
     "/reports",
-    response_model=MessageReportOut,
+    response_model=ReportOut,
     status_code=status.HTTP_201_CREATED,
 )
 async def report_message(
@@ -2067,6 +2128,13 @@ async def report_message(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    reason_clean = body.reason_text.strip()
+    if len(reason_clean) < 30:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Please provide at least 30 characters explaining the harassment or safety issue.",
+        )
+
     msg = (
         await db.execute(select(Message).where(Message.id == body.message_id))
     ).scalar_one_or_none()
@@ -2076,81 +2144,142 @@ async def report_message(
             detail="Message not found",
         )
 
-    await _get_conversation_and_membership(
+    conv, _ = await _get_conversation_and_membership(
         db, msg.conversation_id, current_user.id
     )
-    if msg.deleted_at is not None:
+    if msg.deleted_for_everyone_at is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot report a message that has been deleted",
         )
+    if msg.sender_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot report your own message.",
+        )
 
-    if msg.is_e2ee:
-        if body.revealed_plaintext is None or not body.reveal_key_b64:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="E2EE message reports require revealed_plaintext and reveal_key_b64",
+    dup = (
+        await db.execute(
+            select(MessageReport.id).where(
+                MessageReport.reporter_id == current_user.id,
+                MessageReport.message_id == msg.id,
             )
-        is_verified = verify_franking_tag(
-            body.reveal_key_b64,
-            msg.conversation_id,
-            msg.sender_id,
-            body.revealed_plaintext,
-            msg.franking_tag,
         )
-        plaintext_to_store = body.revealed_plaintext
-    else:
-        if not msg.body_nonce:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Corrupted group message missing nonce",
+    ).scalar_one_or_none()
+    if dup is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already reported this message.",
+        )
+
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=7)
+    recent_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(MessageReport)
+            .where(
+                MessageReport.reporter_id == current_user.id,
+                MessageReport.created_at >= cutoff,
             )
-        plaintext_to_store = decrypt_server_message(
-            msg.body_ciphertext,
-            msg.body_nonce,
-            msg.conversation_id,
-            msg.sender_id,
         )
-        is_verified = True
+    ).scalar_one()
+    if recent_count >= 2:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Safety report limit reached (maximum 2 reports per 7 days).",
+        )
+
+    dek = _unwrap_conversation_dek(conv)
+    snapshot_plaintext = _decrypt_message_text(msg, dek) or ""
+    report_id = uuid4()
+    snapshot_ciphertext, snapshot_nonce = encrypt_report_snapshot(
+        str(report_id), snapshot_plaintext
+    )
 
     report = MessageReport(
+        id=report_id,
         reporter_id=current_user.id,
         reported_user_id=msg.sender_id,
+        conversation_id=conv.id,
         message_id=msg.id,
-        revealed_plaintext=plaintext_to_store,
-        is_cryptographically_verified=is_verified,
-        reason=body.reason.strip(),
+        category=body.category,
+        reason_text=reason_clean,
+        snapshot_ciphertext=snapshot_ciphertext,
+        snapshot_nonce=snapshot_nonce,
         status="pending",
-        created_at=datetime.now(timezone.utc),
+        created_at=now,
     )
     db.add(report)
     await db.commit()
     await db.refresh(report)
-    return report
+
+    reported_user = (
+        await db.execute(select(User).where(User.id == msg.sender_id))
+    ).scalar_one()
+    return _serialize_report_out(
+        report,
+        {current_user.id: current_user, reported_user.id: reported_user},
+        snapshot_plaintext,
+    )
 
 
 @router.get("/admin/reports", response_model=ReportListOut)
 async def list_reports_for_superadmin(
-    status_filter: Literal["pending", "reviewed", "resolved"] | None = Query(
-        default=None, alias="status"
-    ),
-    _: User = Depends(require_roles(["super_admin"])),
+    status_filter: ReportStatus | None = Query(default=None, alias="status"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_super_admin_level(current_user)
+
     stmt = select(MessageReport).order_by(MessageReport.created_at.desc())
     if status_filter is not None:
         stmt = stmt.where(MessageReport.status == status_filter)
     reports = list((await db.execute(stmt)).scalars().all())
-    return ReportListOut(reports=reports)
+
+    user_ids = {
+        uid
+        for r in reports
+        for uid in (r.reporter_id, r.reported_user_id)
+    }
+    users_by_id: dict[UUID, User] = {}
+    if user_ids:
+        user_rows = (
+            await db.execute(select(User).where(User.id.in_(user_ids)))
+        ).scalars().all()
+        users_by_id = {u.id: u for u in user_rows}
+
+    items: list[ReportOut] = []
+    for report in reports:
+        snapshot_plaintext = decrypt_report_snapshot(
+            str(report.id), report.snapshot_ciphertext, report.snapshot_nonce
+        )
+        items.append(
+            _serialize_report_out(report, users_by_id, snapshot_plaintext)
+        )
+
+    db.add(
+        AdminAuditLog(
+            admin_id=current_user.id,
+            action="view_report_queue",
+            target_id=None,
+            details=f"filter={status_filter or 'all'}, count={len(items)}",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
+    return ReportListOut(reports=items)
 
 
-@router.patch("/admin/reports/{report_id}", response_model=MessageReportOut)
+@router.patch("/admin/reports/{report_id}", response_model=ReportOut)
 async def update_report_status(
     report_id: UUID,
     body: UpdateReportStatusRequest,
-    _: User = Depends(require_roles(["super_admin"])),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _require_super_admin_level(current_user)
+
     report = (
         await db.execute(
             select(MessageReport).where(MessageReport.id == report_id)
@@ -2161,10 +2290,35 @@ async def update_report_status(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Report not found",
         )
+
+    now = datetime.now(timezone.utc)
     report.status = body.status
+    report.reviewed_by = current_user.id
+    report.reviewed_at = now
+    db.add(
+        AdminAuditLog(
+            admin_id=current_user.id,
+            action="resolve_report",
+            target_id=str(report.id),
+            details=f"status={body.status}",
+            created_at=now,
+        )
+    )
     await db.commit()
     await db.refresh(report)
-    return report
+
+    user_rows = (
+        await db.execute(
+            select(User).where(
+                User.id.in_([report.reporter_id, report.reported_user_id])
+            )
+        )
+    ).scalars().all()
+    users_by_id = {u.id: u for u in user_rows}
+    snapshot_plaintext = decrypt_report_snapshot(
+        str(report.id), report.snapshot_ciphertext, report.snapshot_nonce
+    )
+    return _serialize_report_out(report, users_by_id, snapshot_plaintext)
 
 
 _LEVEL_TO_ROLE: dict[int, str] = {
@@ -2248,6 +2402,15 @@ async def update_faculty_access_level(
         faculty_profile.level_updated_by = current_user.id
         faculty_profile.level_updated_at = now
 
+    db.add(
+        AdminAuditLog(
+            admin_id=current_user.id,
+            action="update_faculty_level",
+            target_id=str(target_user.id),
+            details=f"new_level={body.access_level}",
+            created_at=now,
+        )
+    )
     await db.commit()
     target_user = (
         await db.execute(

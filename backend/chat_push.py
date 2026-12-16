@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import logging
 from typing import Any
 from uuid import UUID
@@ -15,39 +16,39 @@ EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
 
 def build_expo_push_messages(
-    tokens: list[str],
+    recipients: Sequence[tuple[str, bool]],
     *,
     conversation_id: UUID | str,
     conversation_title: str | None,
     sender_name: str,
-    is_e2ee: bool,
     plaintext_preview: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Build Expo push notification payloads without leaking E2EE plaintext/ciphertext."""
-    if not tokens:
+    """Build Expo push notification payloads honoring per-recipient preview privacy."""
+    if not recipients:
         return []
 
-    if is_e2ee:
-        title = sender_name
-        body = "New encrypted message"
-    else:
-        title = conversation_title or sender_name
-        preview = (plaintext_preview or "").strip()[:100]
-        body = f"{sender_name}: {preview}" if preview else sender_name
-
+    title = conversation_title or sender_name
+    clean_preview = " ".join((plaintext_preview or "").split())[:120]
     data = {"conversation_id": str(conversation_id)}
-    return [
-        {
-            "to": token,
-            "sound": "default",
-            "priority": "high",
-            "title": title,
-            "body": body,
-            "data": data,
-            "channelId": "despu-messages",
-        }
-        for token in tokens
-    ]
+
+    messages: list[dict[str, Any]] = []
+    for token, hide_preview in recipients:
+        if hide_preview or not clean_preview:
+            body = f"New message from {sender_name}"
+        else:
+            body = f"{sender_name}: {clean_preview}"
+        messages.append(
+            {
+                "to": token,
+                "sound": "default",
+                "priority": "high",
+                "title": title,
+                "body": body,
+                "data": data,
+                "channelId": "despu-messages",
+            }
+        )
+    return messages
 
 
 async def _prune_stale_tokens(

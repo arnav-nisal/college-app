@@ -1,13 +1,6 @@
 import { AppState, AppStateStatus } from "react-native";
 import { getApiBaseUrl } from "./api";
 import {
-  clearCachedDecryptedTextForMessage,
-  decryptMessageWithCache,
-  getCachedDecryptedText,
-  getLocalPrivateKey,
-  getOrFetchPeerPublicKey,
-} from "./chatCrypto";
-import {
   applyReactionEventInCache,
   markCachedMessageDeleted,
   removeCachedConversation,
@@ -16,7 +9,7 @@ import {
   updatePeerOnlineStatusInCache,
   upsertMessages,
 } from "./chatDb";
-import type { ChatMessage, ChatRealtimeEvent } from "../types/chat";
+import type { ChatRealtimeEvent } from "../types/chat";
 
 type SocketListener = (event: ChatRealtimeEvent) => void;
 
@@ -282,26 +275,20 @@ class ChatSocketManager {
     }
 
     if (parsed.type === "new_message" && parsed.message) {
-      const msg = await this.decryptIncomingMessageIfNeeded(parsed.message);
-      await upsertMessages([msg]);
-      const normalizedEvent: ChatRealtimeEvent = {
-        ...parsed,
-        message: msg,
-      };
+      await upsertMessages([parsed.message]);
       const convSubs = this.conversationListeners.get(parsed.conversation_id);
       if (convSubs) {
         for (const listener of convSubs) {
-          listener(normalizedEvent);
+          listener(parsed);
         }
       }
       for (const listener of this.listeners) {
-        listener(normalizedEvent);
+        listener(parsed);
       }
       return;
     }
 
     if (parsed.type === "message_deleted" && parsed.message_id) {
-      clearCachedDecryptedTextForMessage(parsed.message_id);
       await markCachedMessageDeleted(
         parsed.message_id,
         parsed.deleted_at,
@@ -421,40 +408,6 @@ class ChatSocketManager {
     for (const listener of this.listeners) {
       listener(event);
     }
-  }
-
-  private async decryptIncomingMessageIfNeeded(
-    msg: ChatMessage
-  ): Promise<ChatMessage> {
-    if (!msg.is_e2ee || !this.userId) {
-      return msg;
-    }
-    const myPriv = await getLocalPrivateKey(this.userId);
-    if (!myPriv) {
-      return msg;
-    }
-
-    if (msg.sender_id === this.userId) {
-      if (msg.body === null) {
-        const cached = getCachedDecryptedText(msg.id);
-        if (cached !== null) {
-          return { ...msg, body: cached };
-        }
-      }
-      return msg;
-    }
-
-    // For incoming E2EE message from another user, decrypt with sender's public key
-    // and populate the shared plaintext cache.
-    const senderPub = await getOrFetchPeerPublicKey(msg.sender_id);
-    if (senderPub) {
-      return decryptMessageWithCache({
-        message: msg,
-        peerPublicKeyB64: senderPub,
-        myPrivateKey: myPriv,
-      });
-    }
-    return msg;
   }
 }
 

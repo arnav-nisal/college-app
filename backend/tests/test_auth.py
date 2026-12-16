@@ -147,6 +147,7 @@ async def test_get_current_user_me(client, monkeypatch):
     assert user_data["email"] == "1012511002@despu.edu.in"
     assert user_data["full_name"] == "Current User"
     assert user_data["account_type"] == "student"
+    assert user_data["hide_notification_previews"] is False
     assert user_data["faculty_profile"] is None
 
     # 3. GET /users/me with missing Authorization header -> 401
@@ -414,8 +415,14 @@ async def test_demo_faculty_login_and_faculty_onboarding(client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_super_admin_faculty_level_promotion_and_last_admin_guard(client, monkeypatch):
-    """Verify super_admin level promotion and protection against demoting the last super_admin."""
+async def test_super_admin_faculty_level_promotion_and_last_admin_guard(
+    client, test_db, monkeypatch
+):
+    """Verify super_admin level promotion logs AdminAuditLog and guards against demoting last admin."""
+    from sqlalchemy import select
+    from app.models import AdminAuditLog
+    from uuid import UUID
+
     monkeypatch.setattr(settings, "SUPER_ADMIN_EMAILS", "principal.admin@despu.edu.in")
 
     # 1. Login as Super Admin
@@ -478,6 +485,18 @@ async def test_super_admin_faculty_level_promotion_and_last_admin_guard(client, 
     assert promoted["faculty_profile"]["access_level"] == 2
     assert promoted["faculty_profile"]["level_updated_by"] == admin_user["id"]
     assert promoted["faculty_profile"]["level_updated_at"] is not None
+
+    audit = (
+        await test_db.execute(
+            select(AdminAuditLog).where(
+                AdminAuditLog.admin_id == UUID(admin_user["id"]),
+                AdminAuditLog.action == "update_faculty_level",
+            )
+        )
+    ).scalar_one_or_none()
+    assert audit is not None
+    assert audit.target_id == fac_user["id"]
+    assert audit.details == "new_level=2"
 
     # 5. Last super_admin cannot demote themselves -> 400
     demote_self_res = await client.post(

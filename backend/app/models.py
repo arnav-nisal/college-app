@@ -1,8 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Any
 from sqlalchemy import (
-    JSON,
     Boolean,
     DateTime,
     ForeignKey,
@@ -16,7 +14,6 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -56,6 +53,9 @@ class User(Base):
     bio: Mapped[str | None] = mapped_column(String(280), nullable=True)
     dm_enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False
+    )
+    hide_notification_previews: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
     )
     is_profile_complete: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
@@ -124,51 +124,6 @@ class FacultyProfile(Base):
     )
 
 
-class UserKey(Base):
-    __tablename__ = "user_keys"
-
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    public_key: Mapped[str] = mapped_column(Text, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-
-class UserKeyBackup(Base):
-    __tablename__ = "user_key_backups"
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id", "method", name="uq_user_key_backups_user_method"
-        ),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    method: Mapped[str] = mapped_column(String, nullable=False)
-    wrapped_private_key: Mapped[str] = mapped_column(Text, nullable=False)
-    salt: Mapped[str] = mapped_column(Text, nullable=False)
-    prf_credential_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        server_default=func.now(),
-        nullable=False,
-    )
-
-
 class Conversation(Base):
     __tablename__ = "conversations"
 
@@ -176,8 +131,9 @@ class Conversation(Base):
         Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     type: Mapped[str] = mapped_column(String, nullable=False)
-    is_e2ee: Mapped[bool] = mapped_column(Boolean, nullable=False)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_dek: Mapped[str] = mapped_column(Text, nullable=False)
+    dek_nonce: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
@@ -235,28 +191,16 @@ class Message(Base):
     sender_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
-    is_e2ee: Mapped[bool] = mapped_column(Boolean, nullable=False)
     body_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
-    wrapped_msg_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    key_nonce: Mapped[str | None] = mapped_column(Text, nullable=True)
-    body_nonce: Mapped[str | None] = mapped_column(Text, nullable=True)
-    franking_tag: Mapped[str | None] = mapped_column(Text, nullable=True)
-    attachments: Mapped[list[dict[str, Any]]] = mapped_column(
-        JSON().with_variant(JSONB(), "postgresql"),
-        default=list,
-        nullable=False,
-    )
+    body_nonce: Mapped[str] = mapped_column(Text, nullable=False)
     reply_to_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("messages.id"), nullable=True
     )
     delivered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(
+    deleted_for_everyone_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
-    )
-    deleted_by: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -329,6 +273,18 @@ class UserPushToken(Base):
 
 class MessageReport(Base):
     __tablename__ = "message_reports"
+    __table_args__ = (
+        UniqueConstraint(
+            "reporter_id",
+            "message_id",
+            name="uq_message_reports_reporter_msg",
+        ),
+        Index(
+            "idx_message_reports_reporter_created",
+            "reporter_id",
+            "created_at",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -339,17 +295,52 @@ class MessageReport(Base):
     reported_user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("conversations.id"), nullable=False
+    )
     message_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("messages.id"), nullable=False
     )
-    revealed_plaintext: Mapped[str] = mapped_column(Text, nullable=False)
-    is_cryptographically_verified: Mapped[bool] = mapped_column(
-        Boolean, nullable=False
-    )
-    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    reason_text: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_nonce: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
-        String, default="pending", server_default="pending", nullable=False
+        String(24), default="pending", server_default="pending", nullable=False
     )
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+    __table_args__ = (
+        Index(
+            "idx_admin_audit_logs_admin_created",
+            "admin_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    admin_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

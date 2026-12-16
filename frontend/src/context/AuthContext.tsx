@@ -21,10 +21,6 @@ import {
   saveStoredToken,
 } from "../services/api";
 import { OnboardingPayload, User } from "../types/auth";
-import {
-  clearBackupStatusCache,
-  clearDecryptedTextCache,
-} from "../services/chatCrypto";
 import { clearChatCache, initChatDb } from "../services/chatDb";
 import {
   registerForPushNotificationsAsync,
@@ -43,6 +39,7 @@ interface AuthContextType {
   signInAsDemoFaculty: (resetOnboarding?: boolean) => Promise<User>;
   updateProfile: (payload: OnboardingPayload) => Promise<User>;
   setDmEnabledLocal: (enabled: boolean) => void;
+  setHideNotificationPreviewsLocal: (hidden: boolean) => void;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
 }
@@ -186,14 +183,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setUser((prev) => (prev ? { ...prev, dm_enabled: enabled } : prev));
   }, []);
 
+  const setHideNotificationPreviewsLocal = useCallback((hidden: boolean) => {
+    setUser((prev) =>
+      prev ? { ...prev, hide_notification_previews: hidden } : prev
+    );
+  }, []);
+
   const signOut = useCallback(async (): Promise<void> => {
     chatSocket.disconnect();
     await Promise.allSettled([
       unregisterChatPushNotifications(),
       clearChatCache(),
     ]);
-    clearDecryptedTextCache();
-    clearBackupStatusCache();
     await removeStoredToken();
     setUser(null);
     setToken(null);
@@ -214,6 +215,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       signInAsDemoFaculty,
       updateProfile,
       setDmEnabledLocal,
+      setHideNotificationPreviewsLocal,
       signOut,
       refreshUser,
     }),
@@ -225,6 +227,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       signInAsDemoFaculty,
       updateProfile,
       setDmEnabledLocal,
+      setHideNotificationPreviewsLocal,
       signOut,
       refreshUser,
     ]

@@ -1,32 +1,10 @@
-export type KeyBackupMethod = "pin" | "passkey_prf";
-
-export interface PublicKeyOut {
-  user_id: string;
-  public_key: string;
-  updated_at: string;
-}
-
-export interface KeyBackupOut {
-  id: string;
-  user_id: string;
-  method: KeyBackupMethod;
-  wrapped_private_key: string;
-  salt: string;
-  prf_credential_id: string | null;
-  created_at: string;
-}
-
-export interface KeyBackupListOut {
-  backups: KeyBackupOut[];
-}
-
 export interface UserSearchResult {
   id: string;
   name: string;
   email: string;
   role: string;
+  account_type?: string;
   dm_enabled: boolean;
-  has_public_key: boolean;
 }
 
 export interface UserSearchListOut {
@@ -49,22 +27,25 @@ export interface ReactionSummary {
   reacted_by_me: boolean;
 }
 
+export interface ReplyPreviewOut {
+  id: string;
+  sender_id: string;
+  sender_name: string | null;
+  plaintext: string | null;
+  is_deleted: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
   sender_id: string;
-  is_e2ee: boolean;
-  body: string | null;
-  body_ciphertext: string;
-  wrapped_msg_key: string | null;
-  key_nonce: string | null;
-  body_nonce: string | null;
-  franking_tag: string | null;
-  attachments: Record<string, unknown>[];
+  sender_name?: string | null;
+  plaintext: string | null;
   reply_to_id: string | null;
-  deleted_at?: string | null;
-  deleted_by?: string | null;
+  reply_to?: ReplyPreviewOut | null;
+  is_deleted: boolean;
   delivered_at?: string | null;
+  deleted_for_everyone_at?: string | null;
   reactions?: ReactionSummary[];
   created_at: string;
 }
@@ -103,7 +84,6 @@ export type ConversationType = "dm" | "group" | "broadcast";
 export interface ConversationItem {
   id: string;
   type: ConversationType;
-  is_e2ee: boolean;
   title: string | null;
   created_by: string;
   created_at: string;
@@ -119,6 +99,7 @@ export interface ConversationItem {
   peer_is_online?: boolean;
   peer_last_read_at?: string | null;
   latest_message: ChatMessage | null;
+  last_message_preview?: string | null;
 }
 
 export interface ConversationListOut {
@@ -131,39 +112,47 @@ export interface MessageListOut {
 }
 
 export interface SendMessagePayload {
-  plaintext?: string;
-  body_ciphertext?: string;
-  wrapped_msg_key?: string;
-  key_nonce?: string;
-  body_nonce?: string;
-  franking_tag?: string;
-  attachments?: Record<string, unknown>[];
+  plaintext: string;
   reply_to_id?: string | null;
 }
 
+export type ReportCategory =
+  | "harassment_bullying"
+  | "threats_violence"
+  | "abusive_explicit";
+
+export type ReportStatus = "pending" | "reviewed" | "dismissed" | "action_taken";
+export type ReportResolutionStatus = "reviewed" | "dismissed" | "action_taken";
+
 export interface CreateReportPayload {
   message_id: string;
-  reason: string;
-  revealed_plaintext?: string;
-  reveal_key_b64?: string;
+  category: ReportCategory;
+  reason_text: string;
 }
 
-export type ReportStatus = "pending" | "reviewed" | "resolved";
-
-export interface MessageReport {
+export interface ReportOut {
   id: string;
   reporter_id: string;
+  reporter_name: string;
+  reporter_email: string;
   reported_user_id: string;
+  reported_user_name: string;
+  reported_user_email: string;
+  conversation_id: string;
   message_id: string;
-  revealed_plaintext: string;
-  is_cryptographically_verified: boolean;
-  reason: string;
+  category: ReportCategory;
+  reason_text: string;
+  snapshot_plaintext: string;
   status: ReportStatus;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
   created_at: string;
 }
 
+export type MessageReport = ReportOut;
+
 export interface ReportListOut {
-  reports: MessageReport[];
+  reports: ReportOut[];
 }
 
 export type ChatRealtimeEvent =

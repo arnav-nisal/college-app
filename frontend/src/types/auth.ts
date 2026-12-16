@@ -34,6 +34,7 @@ export interface User {
   division: string | null;
   bio: string | null;
   dm_enabled: boolean;
+  hide_notification_previews?: boolean;
   is_profile_complete: boolean;
   created_at: string;
   updated_at: string;

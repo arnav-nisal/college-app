@@ -23,33 +23,16 @@ import {
   ApiError,
   createGroupOrBroadcast,
   fetchConversations,
-  fetchKeyBackups,
   getOrCreateDm,
   searchChatUsers,
   updateDmSettings,
 } from "../../services/api";
 import {
-  decryptMessageWithCache,
-  getKeyBackupUiStatus,
-  getLocalPrivateKey,
-  getOrFetchPeerPublicKey,
-  hasLocalPrivateKey,
-  isValidBackupSecret,
-  setupNewDeviceE2EE,
-  subscribeBackupStatus,
-  unlockDeviceFromBackup,
-  type KeyBackupUiStatus,
-} from "../../services/chatCrypto";
-import {
   getCachedConversations,
   upsertConversations,
 } from "../../services/chatDb";
 import { chatSocket } from "../../services/chatSocket";
-import type {
-  ConversationItem,
-  KeyBackupOut,
-  UserSearchResult,
-} from "../../types/chat";
+import type { ConversationItem, UserSearchResult } from "../../types/chat";
 
 type InboxTab = "groups" | "dms";
 type ComposeMode = "dm" | "group" | "broadcast";
@@ -62,18 +45,21 @@ function formatConversationTime(iso?: string | null): string {
 }
 
 function getConversationPreview(conv: ConversationItem): string {
+  if (conv.last_message_preview) {
+    return conv.last_message_preview;
+  }
   if (!conv.latest_message) {
     return conv.type === "broadcast"
       ? "Official announcement channel"
       : "No messages yet";
   }
-  if (conv.latest_message.deleted_at) {
+  if (
+    conv.latest_message.is_deleted ||
+    conv.latest_message.deleted_for_everyone_at
+  ) {
     return "This message was deleted";
   }
-  if (conv.latest_message.body !== null) {
-    return conv.latest_message.body;
-  }
-  return conv.is_e2ee ? "Encrypted message" : "Message";
+  return conv.latest_message.plaintext || "Message";
 }
 
 interface ConversationRowProps {
@@ -90,7 +76,8 @@ const ConversationRow = React.memo(function ConversationRow({
   onPress,
 }: ConversationRowProps) {
   const isBroadcast = conv.type === "broadcast";
-  const isOnlineDm = conv.type === "dm" && Boolean(conv.peer_is_online);
+  const isDm = conv.type === "dm";
+  const isOnlineDm = isDm && Boolean(conv.peer_is_online);
   const displayTitle = conv.peer?.full_name || conv.title || "Conversation";
   const timestamp = formatConversationTime(
     conv.latest_message?.created_at || conv.created_at
@@ -106,7 +93,7 @@ const ConversationRow = React.memo(function ConversationRow({
           styles.convIconBox,
           isBroadcast
             ? styles.broadcastIconBox
-            : conv.is_e2ee
+            : isDm
               ? styles.dmIconBox
               : styles.groupIconBox,
         ]}
@@ -115,13 +102,13 @@ const ConversationRow = React.memo(function ConversationRow({
           name={
             isBroadcast
               ? "megaphone"
-              : conv.is_e2ee
+              : isDm
                 ? "lock-closed"
                 : "people"
           }
           size={20}
           color={
-            isBroadcast ? "#F59E0B" : conv.is_e2ee ? "#10B981" : "#38BDF8"
+            isBroadcast ? "#F59E0B" : isDm ? "#10B981" : "#38BDF8"
           }
         />
         {isOnlineDm && <View style={styles.onlineDot} />}
@@ -206,21 +193,9 @@ export default function MessagesScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [dmUnlocked, setDmUnlocked] = useState(false);
-  const [backupStatus, setBackupStatus] = useState<KeyBackupUiStatus>("none");
 
   // Faculty DM toggle state
   const [isTogglingDm, setIsTogglingDm] = useState(false);
-
-  // E2EE Setup / Unlock Modal state
-  const [e2eeModalOpen, setE2eeModalOpen] = useState(false);
-  const [e2eeChecking, setE2eeChecking] = useState(false);
-  const [existingPinBackup, setExistingPinBackup] =
-    useState<KeyBackupOut | null>(null);
-  const [secretInput, setSecretInput] = useState("");
-  const [secretConfirm, setSecretConfirm] = useState("");
-  const [e2eeError, setE2eeError] = useState<string | null>(null);
-  const [e2eeSubmitting, setE2eeSubmitting] = useState(false);
 
   // Compose Modal state
   const [composeOpen, setComposeOpen] = useState(false);
@@ -236,6 +211,12 @@ export default function MessagesScreen() {
   const [composeSubmitting, setComposeSubmitting] = useState(false);
 
   const searchRequestSeq = useRef(0);
+  const groupsRef = useRef<ConversationItem[]>([]);
+  const dmsRef = useRef<ConversationItem[]>([]);
+  useEffect(() => {
+    groupsRef.current = groups;
+    dmsRef.current = dms;
+  }, [groups, dms]);
 
   const isFacultyOrAdmin =
     user?.role === "staff" ||
@@ -246,42 +227,6 @@ export default function MessagesScreen() {
   const isFacultyOnly = user?.role === "staff" || user?.role === "head";
   const isSuperAdmin = user?.role === "super_admin";
 
-  const decryptConversationList = useCallback(
-    async (items: ConversationItem[]): Promise<ConversationItem[]> => {
-      if (!user) return items;
-      const privKey = await getLocalPrivateKey(user.id);
-      if (!privKey) return items;
-
-      return Promise.all(
-        items.map(async (conv) => {
-          if (
-            !conv.is_e2ee ||
-            !conv.latest_message ||
-            conv.latest_message.body !== null ||
-            !conv.peer
-          ) {
-            return conv;
-          }
-          const peerPub = await getOrFetchPeerPublicKey(conv.peer.id);
-          if (!peerPub) return conv;
-
-          const decryptedMsg = decryptMessageWithCache({
-            message: conv.latest_message,
-            peerPublicKeyB64: peerPub,
-            myPrivateKey: privKey,
-          });
-          if (decryptedMsg === conv.latest_message) return conv;
-
-          return {
-            ...conv,
-            latest_message: decryptedMsg,
-          };
-        })
-      );
-    },
-    [user]
-  );
-
   const loadConversations = useCallback(
     async (tab: InboxTab, showLoader = false) => {
       if (!user) return;
@@ -290,10 +235,8 @@ export default function MessagesScreen() {
       try {
         const cached = await getCachedConversations(tab);
         if (cached.length > 0) {
-          const withDecrypted =
-            tab === "dms" ? await decryptConversationList(cached) : cached;
-          if (tab === "groups") setGroups(withDecrypted);
-          else setDms(withDecrypted);
+          if (tab === "groups") setGroups(cached);
+          else setDms(cached);
           setIsLoading(false);
           // Yield a frame after cached hydration so tab switch renders smoothly
           await new Promise<void>((resolve) =>
@@ -302,14 +245,9 @@ export default function MessagesScreen() {
         }
 
         const res = await fetchConversations(tab);
-        const processed =
-          tab === "dms"
-            ? await decryptConversationList(res.conversations)
-            : res.conversations;
-
-        if (tab === "groups") setGroups(processed);
-        else setDms(processed);
-        await upsertConversations(tab, processed);
+        if (tab === "groups") setGroups(res.conversations);
+        else setDms(res.conversations);
+        await upsertConversations(tab, res.conversations);
       } catch (err) {
         console.warn(`Failed to load ${tab} conversations:`, err);
       } finally {
@@ -317,55 +255,14 @@ export default function MessagesScreen() {
         setIsRefreshing(false);
       }
     },
-    [user, decryptConversationList]
+    [user]
   );
-
-  const checkAndPromptE2EE = useCallback(async () => {
-    if (!user) return;
-    const hasKey = await hasLocalPrivateKey(user.id);
-    setDmUnlocked(hasKey);
-    if (hasKey) return;
-
-    setE2eeChecking(true);
-    setE2eeError(null);
-    setSecretInput("");
-    setSecretConfirm("");
-    setE2eeModalOpen(true);
-
-    try {
-      const res = await fetchKeyBackups();
-      const pinBackup =
-        res.backups.find((b) => b.method === "pin") ?? null;
-      setExistingPinBackup(pinBackup);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 429) {
-        setE2eeError(err.message);
-      } else {
-        setExistingPinBackup(null);
-      }
-    } finally {
-      setE2eeChecking(false);
-    }
-  }, [user]);
 
   useFocusEffect(
     useCallback(() => {
       void loadConversations(activeTab, true);
-      if (user) {
-        void hasLocalPrivateKey(user.id).then(setDmUnlocked);
-        void getKeyBackupUiStatus(user.id).then(setBackupStatus);
-      }
-    }, [activeTab, loadConversations, user])
+    }, [activeTab, loadConversations])
   );
-
-  useEffect(() => {
-    if (!user) return undefined;
-    return subscribeBackupStatus((uid, nextStatus) => {
-      if (uid === user.id) {
-        setBackupStatus(nextStatus);
-      }
-    });
-  }, [user]);
 
   useEffect(() => {
     const unsub = chatSocket.subscribe((event) => {
@@ -496,8 +393,18 @@ export default function MessagesScreen() {
 
       if (event.type !== "new_message") return;
       const incoming = event.message;
-      const targetTab: InboxTab = incoming.is_e2ee ? "dms" : "groups";
+      const inDms = dmsRef.current.some((c) => c.id === incoming.conversation_id);
+      const inGroups = groupsRef.current.some(
+        (c) => c.id === incoming.conversation_id
+      );
 
+      if (!inDms && !inGroups) {
+        void loadConversations("groups", false);
+        void loadConversations("dms", false);
+        return;
+      }
+
+      const targetTab: InboxTab = inDms ? "dms" : "groups";
       const updateList = (prev: ConversationItem[]) => {
         const idx = prev.findIndex((c) => c.id === incoming.conversation_id);
         if (idx < 0) {
@@ -507,6 +414,9 @@ export default function MessagesScreen() {
         const existing = prev[idx];
         const isDuplicateLatest = existing.latest_message?.id === incoming.id;
         const isFromOther = incoming.sender_id !== user?.id;
+        const preview = incoming.is_deleted
+          ? "This message was deleted"
+          : (incoming.plaintext ?? existing.last_message_preview ?? null);
         const updated: ConversationItem = {
           ...existing,
           unread_count:
@@ -515,8 +425,10 @@ export default function MessagesScreen() {
               : existing.unread_count,
           latest_message: {
             ...incoming,
-            body: incoming.body ?? existing.latest_message?.body ?? null,
+            plaintext:
+              incoming.plaintext ?? existing.latest_message?.plaintext ?? null,
           },
+          last_message_preview: preview,
         };
         const next = [updated, ...prev.filter((_, i) => i !== idx)];
         void upsertConversations(targetTab, next);
@@ -560,50 +472,6 @@ export default function MessagesScreen() {
     return () => clearTimeout(timer);
   }, [composeOpen, userSearchText]);
 
-  const handleCompleteE2EE = async () => {
-    if (!user) return;
-    setE2eeError(null);
-
-    if (!isValidBackupSecret(secretInput)) {
-      setE2eeError(
-        "Enter at least 6 digits (PIN) or 8 characters (passphrase)."
-      );
-      return;
-    }
-
-    if (!existingPinBackup && secretInput.trim() !== secretConfirm.trim()) {
-      setE2eeError("Passphrase / PIN entries do not match.");
-      return;
-    }
-
-    setE2eeSubmitting(true);
-    // Yield one frame so the button spinner renders smoothly before scrypt runs
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => setTimeout(resolve, 0))
-    );
-    try {
-      if (existingPinBackup) {
-        await unlockDeviceFromBackup({
-          userId: user.id,
-          wrappedPrivateKeyB64: existingPinBackup.wrapped_private_key,
-          saltB64: existingPinBackup.salt,
-          secret: secretInput.trim(),
-        });
-      } else {
-        await setupNewDeviceE2EE(user.id, secretInput.trim());
-      }
-      setDmUnlocked(true);
-      setE2eeModalOpen(false);
-      await loadConversations("dms", false);
-    } catch (err) {
-      setE2eeError(
-        err instanceof Error ? err.message : "Failed to unlock DM encryption."
-      );
-    } finally {
-      setE2eeSubmitting(false);
-    }
-  };
-
   const handleToggleDm = async (nextVal: boolean) => {
     if (isTogglingDm) return;
     setIsTogglingDm(true);
@@ -635,7 +503,6 @@ export default function MessagesScreen() {
           id: conv.id,
           title: conv.peer?.full_name || conv.title || "Conversation",
           type: conv.type,
-          is_e2ee: conv.is_e2ee ? "1" : "0",
           my_role: conv.my_role,
           peer_id: conv.peer?.id || conv.peer_user_id || "",
           peer_name: conv.peer?.full_name || "",
@@ -740,7 +607,12 @@ export default function MessagesScreen() {
 
       let latestTickStatus: "sent" | "delivered" | "read" | null = null;
       const latest = item.latest_message;
-      if (latest && !latest.deleted_at && latest.sender_id === user?.id) {
+      if (
+        latest &&
+        !latest.is_deleted &&
+        !latest.deleted_for_everyone_at &&
+        latest.sender_id === user?.id
+      ) {
         if (
           item.type === "dm" &&
           item.peer_last_read_at &&
@@ -780,36 +652,6 @@ export default function MessagesScreen() {
       <View style={styles.header}>
         <View style={styles.headerTitleRow}>
           <Text style={styles.headerTitle}>Messages</Text>
-          {activeTab === "dms" &&
-            dmUnlocked &&
-            (backupStatus === "pending" || backupStatus === "active") && (
-              <View
-                style={[
-                  styles.backupPill,
-                  backupStatus === "pending"
-                    ? styles.backupPillPending
-                    : styles.backupPillActive,
-                ]}
-              >
-                {backupStatus === "pending" ? (
-                  <ActivityIndicator size="small" color="#F59E0B" />
-                ) : (
-                  <Ionicons name="cloud-done" size={12} color="#10B981" />
-                )}
-                <Text
-                  style={[
-                    styles.backupPillText,
-                    backupStatus === "pending"
-                      ? styles.backupPillTextPending
-                      : styles.backupPillTextActive,
-                  ]}
-                >
-                  {backupStatus === "pending"
-                    ? "Backing up keys..."
-                    : "Backup active"}
-                </Text>
-              </View>
-            )}
         </View>
         <View style={styles.headerActions}>
           {isSuperAdmin && (
@@ -867,10 +709,7 @@ export default function MessagesScreen() {
             styles.segmentButton,
             activeTab === "dms" && styles.segmentButtonActive,
           ]}
-          onPress={() => {
-            setActiveTab("dms");
-            void checkAndPromptE2EE();
-          }}
+          onPress={() => setActiveTab("dms")}
         >
           <Ionicons
             name="lock-closed-outline"
@@ -895,7 +734,7 @@ export default function MessagesScreen() {
             <Text style={styles.facultyToggleTitle}>Allow Student DMs</Text>
             <Text style={styles.facultyToggleSub}>
               {user?.dm_enabled
-                ? "Students can start new encrypted DMs with you"
+                ? "Students can start new DMs with you"
                 : "New student DM requests are blocked"}
             </Text>
           </View>
@@ -907,20 +746,6 @@ export default function MessagesScreen() {
             thumbColor={user?.dm_enabled ? "#38BDF8" : "#64748B"}
           />
         </View>
-      )}
-
-      {/* E2EE Unlock Banner if dismissed */}
-      {activeTab === "dms" && !dmUnlocked && (
-        <Pressable
-          style={styles.unlockBanner}
-          onPress={() => void checkAndPromptE2EE()}
-        >
-          <Ionicons name="key-outline" size={18} color="#F59E0B" />
-          <Text style={styles.unlockBannerText}>
-            End-to-end encrypted DMs are locked on this device. Tap to unlock.
-          </Text>
-          <Ionicons name="chevron-forward" size={16} color="#F59E0B" />
-        </Pressable>
       )}
 
       {/* Search Bar */}
@@ -995,139 +820,6 @@ export default function MessagesScreen() {
           }
         />
       )}
-
-      {/* E2EE Setup / Unlock Modal */}
-      <Modal
-        visible={e2eeModalOpen}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setE2eeModalOpen(false)}
-      >
-        <SafeAreaView style={styles.modalSafeArea}>
-          <KeyboardAvoidingView
-            style={styles.flexOne}
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
-          >
-            <View style={styles.modalHeader}>
-              <Pressable onPress={() => setE2eeModalOpen(false)} hitSlop={8}>
-                <Text style={styles.modalCancelText}>Later</Text>
-              </Pressable>
-              <Text style={styles.modalTitle}>
-                {existingPinBackup ? "Unlock DMs" : "Protect Your DMs"}
-              </Text>
-              <View style={{ width: 42 }} />
-            </View>
-
-            <ScrollView
-              contentContainerStyle={styles.modalBody}
-              keyboardShouldPersistTaps="handled"
-            >
-              {e2eeChecking ? (
-                <View style={styles.centeredBox}>
-                  <ActivityIndicator size="small" color="#38BDF8" />
-                  <Text style={styles.loadingText}>
-                    Checking encrypted key backups...
-                  </Text>
-                </View>
-              ) : (
-                <>
-                  <View style={styles.e2eeHero}>
-                    <View style={styles.e2eeHeroIcon}>
-                      <Ionicons
-                        name={existingPinBackup ? "key" : "shield-checkmark"}
-                        size={28}
-                        color="#10B981"
-                      />
-                    </View>
-                    <Text style={styles.e2eeHeroTitle}>
-                      {existingPinBackup
-                        ? "Unlock Encrypted Messages"
-                        : "Set Up End-to-End Encryption"}
-                    </Text>
-                    <Text style={styles.e2eeHeroDesc}>
-                      {existingPinBackup
-                        ? "Enter your Chat PIN or Passphrase to decrypt your private key on this device."
-                        : "Create a 6+ digit PIN or 8+ character passphrase. Your private key stays wrapped and encrypted."}
-                    </Text>
-                  </View>
-
-                  {e2eeError && (
-                    <View style={styles.errorBanner}>
-                      <Ionicons name="alert-circle" size={16} color="#EF4444" />
-                      <Text style={styles.errorBannerText}>{e2eeError}</Text>
-                    </View>
-                  )}
-
-                  <View style={styles.inputGroup}>
-                    <Text style={styles.inputLabel}>
-                      {existingPinBackup
-                        ? "Chat PIN or Passphrase"
-                        : "Create PIN (6+ digits) or Passphrase (8+ chars)"}
-                    </Text>
-                    <TextInput
-                      style={styles.modalInput}
-                      placeholder="Enter PIN or passphrase"
-                      placeholderTextColor="#64748B"
-                      secureTextEntry
-                      value={secretInput}
-                      onChangeText={setSecretInput}
-                      autoCapitalize="none"
-                    />
-                  </View>
-
-                  {!existingPinBackup && (
-                    <View style={styles.inputGroup}>
-                      <Text style={styles.inputLabel}>
-                        Confirm PIN / Passphrase
-                      </Text>
-                      <TextInput
-                        style={styles.modalInput}
-                        placeholder="Re-enter PIN or passphrase"
-                        placeholderTextColor="#64748B"
-                        secureTextEntry
-                        value={secretConfirm}
-                        onChangeText={setSecretConfirm}
-                        autoCapitalize="none"
-                      />
-                    </View>
-                  )}
-
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.primaryBtn,
-                      pressed && styles.pressed,
-                      e2eeSubmitting && styles.disabledBtn,
-                    ]}
-                    onPress={handleCompleteE2EE}
-                    disabled={e2eeSubmitting}
-                  >
-                    {e2eeSubmitting ? (
-                      <ActivityIndicator size="small" color="#0A0F1D" />
-                    ) : (
-                      <Text style={styles.primaryBtnText}>
-                        {existingPinBackup
-                          ? "Unlock Encrypted DMs"
-                          : "Enable E2EE & Back Up Key"}
-                      </Text>
-                    )}
-                  </Pressable>
-
-                  <View style={styles.comingSoonRow}>
-                    <Ionicons
-                      name="finger-print-outline"
-                      size={18}
-                      color="#64748B"
-                    />
-                    <Text style={styles.comingSoonText}>
-                      Passkey unlock — coming soon
-                    </Text>
-                  </View>
-                </>
-              )}
-            </ScrollView>
-          </KeyboardAvoidingView>
-        </SafeAreaView>
-      </Modal>
 
       {/* New Chat / New Group Modal */}
       <Modal
@@ -1322,15 +1014,9 @@ export default function MessagesScreen() {
                           </View>
                         ) : composeMode === "dm" ? (
                           <Ionicons
-                            name={
-                              target.has_public_key
-                                ? "lock-closed"
-                                : "chatbubble-outline"
-                            }
+                            name="chatbubble-outline"
                             size={18}
-                            color={
-                              target.has_public_key ? "#10B981" : "#64748B"
-                            }
+                            color="#38BDF8"
                           />
                         ) : (
                           <Ionicons

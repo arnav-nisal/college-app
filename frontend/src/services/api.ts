@@ -7,14 +7,11 @@ import {
   ConversationListOut,
   ConversationMembersOut,
   CreateReportPayload,
-  KeyBackupListOut,
-  KeyBackupMethod,
-  KeyBackupOut,
   MessageListOut,
-  MessageReport,
-  PublicKeyOut,
   ReactionToggleOut,
   ReportListOut,
+  ReportOut,
+  ReportResolutionStatus,
   ReportStatus,
   SendMessagePayload,
   UserSearchListOut,
@@ -212,41 +209,8 @@ export async function completeOnboarding(
 }
 
 // ---------------------------------------------------------------------------
-// Chat & E2EE API Endpoints
+// Chat API Endpoints
 // ---------------------------------------------------------------------------
-
-export async function uploadPublicKey(publicKey: string): Promise<PublicKeyOut> {
-  return request<PublicKeyOut>("/chat/keys", {
-    method: "PUT",
-    body: JSON.stringify({ public_key: publicKey }),
-  });
-}
-
-export async function fetchUserPublicKey(
-  userId: string
-): Promise<PublicKeyOut> {
-  return request<PublicKeyOut>(`/chat/keys/${encodeURIComponent(userId)}`, {
-    method: "GET",
-  });
-}
-
-export async function upsertKeyBackup(payload: {
-  method: KeyBackupMethod;
-  wrapped_private_key: string;
-  salt: string;
-  prf_credential_id?: string | null;
-}): Promise<KeyBackupOut> {
-  return request<KeyBackupOut>("/chat/keys/backup", {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function fetchKeyBackups(): Promise<KeyBackupListOut> {
-  return request<KeyBackupListOut>("/chat/keys/backup", {
-    method: "GET",
-  });
-}
 
 export async function updateDmSettings(
   dmEnabled: boolean
@@ -255,6 +219,18 @@ export async function updateDmSettings(
     method: "PATCH",
     body: JSON.stringify({ dm_enabled: dmEnabled }),
   });
+}
+
+export async function updateChatPrivacySettings(payload: {
+  hide_notification_previews: boolean;
+}): Promise<{ hide_notification_previews: boolean }> {
+  return request<{ hide_notification_previews: boolean }>(
+    "/chat/settings/privacy",
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export async function searchChatUsers(
@@ -336,16 +312,16 @@ export async function sendChatMessage(
   );
 }
 
-export async function reportChatMessage(
+export async function submitSafetyReport(
   payload: CreateReportPayload
-): Promise<MessageReport> {
-  return request<MessageReport>("/chat/reports", {
+): Promise<ReportOut> {
+  return request<ReportOut>("/chat/reports", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
-export async function fetchAdminReports(
+export async function getAdminReports(
   statusFilter?: ReportStatus
 ): Promise<ReportListOut> {
   const query = statusFilter ? `?status=${statusFilter}` : "";
@@ -354,11 +330,11 @@ export async function fetchAdminReports(
   });
 }
 
-export async function updateAdminReportStatus(
+export async function resolveAdminReport(
   reportId: string,
-  status: ReportStatus
-): Promise<MessageReport> {
-  return request<MessageReport>(
+  status: ReportResolutionStatus
+): Promise<ReportOut> {
+  return request<ReportOut>(
     `/chat/admin/reports/${encodeURIComponent(reportId)}`,
     {
       method: "PATCH",

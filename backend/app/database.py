@@ -89,6 +89,7 @@ async def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS dm_enabled BOOLEAN NOT NULL DEFAULT TRUE;",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_notification_previews BOOLEAN NOT NULL DEFAULT FALSE;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type VARCHAR NOT NULL DEFAULT 'student';",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_level SMALLINT NOT NULL DEFAULT 0;",
                 """
@@ -108,34 +109,19 @@ async def init_db() -> None:
                 );
                 """,
                 """
-                CREATE TABLE IF NOT EXISTS user_keys (
-                    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                    public_key TEXT NOT NULL,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                );
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS user_key_backups (
-                    id UUID PRIMARY KEY,
-                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    method VARCHAR NOT NULL,
-                    wrapped_private_key TEXT NOT NULL,
-                    salt TEXT NOT NULL,
-                    prf_credential_id TEXT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                    UNIQUE (user_id, method)
-                );
-                """,
-                """
                 CREATE TABLE IF NOT EXISTS conversations (
                     id UUID PRIMARY KEY,
                     type VARCHAR NOT NULL,
-                    is_e2ee BOOLEAN NOT NULL,
                     title TEXT NULL,
+                    encrypted_dek TEXT NOT NULL DEFAULT '',
+                    dek_nonce TEXT NOT NULL DEFAULT '',
                     created_by UUID NOT NULL REFERENCES users(id),
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS encrypted_dek TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dek_nonce TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE conversations DROP COLUMN IF EXISTS is_e2ee;",
                 """
                 CREATE TABLE IF NOT EXISTS conversation_members (
                     conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -151,21 +137,39 @@ async def init_db() -> None:
                     id UUID PRIMARY KEY,
                     conversation_id UUID NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                     sender_id UUID NOT NULL REFERENCES users(id),
-                    is_e2ee BOOLEAN NOT NULL,
                     body_ciphertext TEXT NOT NULL,
-                    wrapped_msg_key TEXT NULL,
-                    key_nonce TEXT NULL,
-                    body_nonce TEXT NULL,
-                    franking_tag TEXT NULL,
-                    attachments JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    body_nonce TEXT NOT NULL,
                     reply_to_id UUID NULL REFERENCES messages(id),
+                    delivered_at TIMESTAMPTZ NULL,
+                    deleted_for_everyone_at TIMESTAMPTZ NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
                 "CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages (conversation_id, created_at DESC);",
-                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;",
-                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by UUID NULL REFERENCES users(id);",
                 "ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ NULL;",
+                "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for_everyone_at TIMESTAMPTZ NULL;",
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'messages' AND column_name = 'deleted_at'
+                    ) THEN
+                        UPDATE messages
+                        SET deleted_for_everyone_at = COALESCE(deleted_for_everyone_at, deleted_at)
+                        WHERE deleted_at IS NOT NULL;
+                    END IF;
+                END $$;
+                """,
+                "UPDATE messages SET body_nonce = '' WHERE body_nonce IS NULL;",
+                "ALTER TABLE messages ALTER COLUMN body_nonce SET NOT NULL;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS is_e2ee;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS wrapped_msg_key;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS key_nonce;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS franking_tag;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS attachments;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS deleted_at;",
+                "ALTER TABLE messages DROP COLUMN IF EXISTS deleted_by;",
                 """
                 CREATE TABLE IF NOT EXISTS message_hidden_for (
                     message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -196,14 +200,42 @@ async def init_db() -> None:
                     id UUID PRIMARY KEY,
                     reporter_id UUID NOT NULL REFERENCES users(id),
                     reported_user_id UUID NOT NULL REFERENCES users(id),
+                    conversation_id UUID NOT NULL REFERENCES conversations(id),
                     message_id UUID NOT NULL REFERENCES messages(id),
-                    revealed_plaintext TEXT NOT NULL,
-                    is_cryptographically_verified BOOLEAN NOT NULL,
-                    reason TEXT NOT NULL,
-                    status VARCHAR NOT NULL DEFAULT 'pending',
+                    category VARCHAR(40) NOT NULL,
+                    reason_text TEXT NOT NULL,
+                    snapshot_ciphertext TEXT NOT NULL,
+                    snapshot_nonce TEXT NOT NULL,
+                    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+                    reviewed_by UUID NULL REFERENCES users(id),
+                    reviewed_at TIMESTAMPTZ NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CONSTRAINT uq_message_reports_reporter_msg UNIQUE (reporter_id, message_id)
+                );
+                """,
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS conversation_id UUID NULL REFERENCES conversations(id);",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS category VARCHAR(40) NOT NULL DEFAULT 'harassment_bullying';",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS reason_text TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS snapshot_ciphertext TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS snapshot_nonce TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS reviewed_by UUID NULL REFERENCES users(id);",
+                "ALTER TABLE message_reports ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ NULL;",
+                "ALTER TABLE message_reports DROP COLUMN IF EXISTS revealed_plaintext;",
+                "ALTER TABLE message_reports DROP COLUMN IF EXISTS is_cryptographically_verified;",
+                "ALTER TABLE message_reports DROP COLUMN IF EXISTS reason;",
+                "CREATE INDEX IF NOT EXISTS idx_message_reports_reporter_created ON message_reports (reporter_id, created_at);",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_message_reports_reporter_msg ON message_reports (reporter_id, message_id);",
+                """
+                CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                    id UUID PRIMARY KEY,
+                    admin_id UUID NOT NULL REFERENCES users(id),
+                    action VARCHAR(64) NOT NULL,
+                    target_id VARCHAR(128) NULL,
+                    details TEXT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                "CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_admin_created ON admin_audit_logs (admin_id, created_at);",
             ]
             for stmt in pg_statements:
                 await conn.execute(text(stmt))

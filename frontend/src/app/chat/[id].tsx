@@ -28,20 +28,9 @@ import {
   fetchConversations,
   fetchMessages,
   markConversationRead,
-  reportChatMessage,
   sendChatMessage,
   toggleMessageReaction,
 } from "../../services/api";
-import {
-  clearCachedDecryptedTextForMessage,
-  decryptMessageWithCache,
-  encryptDirectMessagePayload,
-  getCachedDecryptedText,
-  getLocalPrivateKey,
-  getOrFetchPeerPublicKey,
-  prepareSingleMessageReportDisclosure,
-  setCachedDecryptedText,
-} from "../../services/chatCrypto";
 import {
   deleteCachedMessage,
   getCachedConversations,
@@ -125,15 +114,13 @@ const MessageBubble = React.memo(function MessageBubble({
   onToggleReaction,
 }: MessageBubbleProps) {
   const swipeableRef = useRef<SwipeableMethods | null>(null);
-  const isDeleted = Boolean(item.deleted_at);
+  const isDeleted = Boolean(
+    item.is_deleted || item.deleted_for_everyone_at
+  );
 
   const displayText = isDeleted
     ? "This message was deleted"
-    : item.body !== null
-      ? item.body
-      : item.is_e2ee
-        ? "Encrypted message (unlock DMs to read)"
-        : "";
+    : (item.plaintext ?? "");
 
   const renderLeftActions = useCallback(
     () => (
@@ -191,7 +178,7 @@ const MessageBubble = React.memo(function MessageBubble({
                 {parentIsMine ? "You" : "Reply"}
               </Text>
               <Text style={styles.replyQuoteText} numberOfLines={1}>
-                {parentBody || "Encrypted message"}
+                {parentBody || "Message"}
               </Text>
             </View>
           )}
@@ -200,7 +187,6 @@ const MessageBubble = React.memo(function MessageBubble({
             style={[
               styles.bubbleText,
               isMine && styles.bubbleTextMine,
-              item.body === null && item.is_e2ee && styles.encryptedPlaceholder,
               isDeleted && styles.deletedMessageText,
             ]}
           >
@@ -208,13 +194,6 @@ const MessageBubble = React.memo(function MessageBubble({
           </Text>
 
           <View style={styles.bubbleMetaRow}>
-            {!isDeleted && item.is_e2ee && (
-              <Ionicons
-                name="lock-closed"
-                size={10}
-                color={isMine ? "#BAE6FD" : "#64748B"}
-              />
-            )}
             <Text style={[styles.bubbleTime, isMine && styles.bubbleTimeMine]}>
               {formatMsgTime(item.created_at)}
             </Text>
@@ -309,7 +288,6 @@ export default function ChatThreadScreen() {
     id: string;
     title?: string;
     type?: string;
-    is_e2ee?: string;
     my_role?: string;
     peer_id?: string;
     peer_name?: string;
@@ -327,7 +305,6 @@ export default function ChatThreadScreen() {
   const [convType, setConvType] = useState<ConversationType>(
     (params.type as ConversationType) || "group"
   );
-  const [isE2ee, setIsE2ee] = useState(params.is_e2ee === "1");
   const [myRole, setMyRole] = useState(params.my_role || "member");
   const [peerId, setPeerId] = useState(params.peer_id || "");
   const [peerAccountType, setPeerAccountType] = useState<
@@ -367,14 +344,10 @@ export default function ChatThreadScreen() {
     null
   );
 
-  // Reply, Delete & Report states
+  // Reply & Delete states
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<ChatMessage | null>(null);
   const [deletingAction, setDeletingAction] = useState(false);
-  const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
-  const [reportReason, setReportReason] = useState("");
-  const [reportSubmitting, setReportSubmitting] = useState(false);
-  const [reportError, setReportError] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoRefreshTick, setInfoRefreshTick] = useState(0);
@@ -413,7 +386,6 @@ export default function ChatThreadScreen() {
       if (match) {
         setTitle(match.peer?.full_name || match.title || "Conversation");
         setConvType(match.type);
-        setIsE2ee(match.is_e2ee);
         setMyRole(match.my_role);
         setIsMuted(Boolean(match.is_muted));
         if (match.peer?.id || match.peer_user_id) {
@@ -468,47 +440,6 @@ export default function ChatThreadScreen() {
     };
   }, [conversationId, convType]);
 
-  const decryptMessageBatch = useCallback(
-    async (
-      rawList: ChatMessage[],
-      e2eeFlag: boolean,
-      targetPeerId: string
-    ): Promise<ChatMessage[]> => {
-      if (!e2eeFlag || !user || !targetPeerId) return rawList;
-
-      // Fast-path: hydrate from memory cache without touching SecureStore or NaCl
-      let needsCrypto = false;
-      const preHydrated = rawList.map((msg) => {
-        if (!msg.is_e2ee) return msg;
-        if (msg.body !== null) {
-          setCachedDecryptedText(msg.id, msg.body);
-          return msg;
-        }
-        const cachedText = getCachedDecryptedText(msg.id);
-        if (cachedText !== null) {
-          return { ...msg, body: cachedText };
-        }
-        needsCrypto = true;
-        return msg;
-      });
-      if (!needsCrypto) return preHydrated;
-
-      const myPriv = await getLocalPrivateKey(user.id);
-      if (!myPriv) return preHydrated;
-      const peerPub = await getOrFetchPeerPublicKey(targetPeerId);
-      if (!peerPub) return preHydrated;
-
-      return preHydrated.map((msg) =>
-        decryptMessageWithCache({
-          message: msg,
-          peerPublicKeyB64: peerPub,
-          myPrivateKey: myPriv,
-        })
-      );
-    },
-    [user]
-  );
-
   const mergeMessagesDesc = useCallback(
     (existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] => {
       const map = new Map<string, ChatMessage>();
@@ -517,7 +448,7 @@ export default function ChatThreadScreen() {
         const prev = map.get(m.id);
         map.set(m.id, {
           ...m,
-          body: m.body ?? prev?.body ?? null,
+          plaintext: m.plaintext ?? prev?.plaintext ?? null,
         });
       }
       return Array.from(map.values()).sort((a, b) =>
@@ -535,25 +466,15 @@ export default function ChatThreadScreen() {
     void (async () => {
       const cached = await getCachedMessages(conversationId, 50);
       if (active && cached.length > 0) {
-        const decryptedCached = await decryptMessageBatch(
-          cached,
-          isE2ee,
-          peerId
-        );
-        setMessages(decryptedCached);
+        setMessages(cached);
         setLoadingInitial(false);
       }
 
       try {
         const res = await fetchMessages(conversationId, null, 50);
         if (!active) return;
-        const decrypted = await decryptMessageBatch(
-          res.messages,
-          isE2ee,
-          peerId
-        );
-        await upsertMessages(decrypted);
-        setMessages((prev) => mergeMessagesDesc(prev, decrypted));
+        await upsertMessages(res.messages);
+        setMessages((prev) => mergeMessagesDesc(prev, res.messages));
         setNextCursor(res.next_cursor);
         void markConversationRead(conversationId).catch(() => {});
       } catch (err) {
@@ -570,14 +491,7 @@ export default function ChatThreadScreen() {
     return () => {
       active = false;
     };
-  }, [
-    conversationId,
-    isE2ee,
-    peerId,
-    decryptMessageBatch,
-    mergeMessagesDesc,
-    router,
-  ]);
+  }, [conversationId, mergeMessagesDesc, router]);
 
   // Live WebSocket subscription + active conversation tracking for foreground push suppression
   useEffect(() => {
@@ -590,14 +504,9 @@ export default function ChatThreadScreen() {
       void (async () => {
         try {
           const res = await fetchMessages(conversationId, null, 30);
-          const decrypted = await decryptMessageBatch(
-            res.messages,
-            isE2ee,
-            peerId
-          );
-          await upsertMessages(decrypted);
-          setMessages((prev) => mergeMessagesDesc(prev, decrypted));
-          if (isE2ee) {
+          await upsertMessages(res.messages);
+          setMessages((prev) => mergeMessagesDesc(prev, res.messages));
+          if (convType === "dm") {
             const dmsRes = await fetchConversations("dms");
             const live = dmsRes.conversations.find(
               (c) => c.id === conversationId
@@ -700,16 +609,10 @@ export default function ChatThreadScreen() {
             m.id === event.message_id
               ? {
                   ...m,
-                  body: null,
-                  body_ciphertext: "",
-                  wrapped_msg_key: null,
-                  key_nonce: null,
-                  body_nonce: null,
-                  franking_tag: null,
-                  attachments: [],
+                  plaintext: null,
+                  is_deleted: true,
+                  deleted_for_everyone_at: event.deleted_at,
                   reactions: [],
-                  deleted_at: event.deleted_at,
-                  deleted_by: event.deleted_by,
                 }
               : m
           )
@@ -760,14 +663,9 @@ export default function ChatThreadScreen() {
 
       if (event.type === "new_message") {
         void (async () => {
-          const [decrypted] = await decryptMessageBatch(
-            [event.message],
-            isE2ee,
-            peerId
-          );
-          await upsertMessages([decrypted]);
-          setMessages((prev) => mergeMessagesDesc(prev, [decrypted]));
-          if (decrypted.sender_id !== user?.id) {
+          await upsertMessages([event.message]);
+          setMessages((prev) => mergeMessagesDesc(prev, [event.message]));
+          if (event.message.sender_id !== user?.id) {
             void markConversationRead(conversationId).catch(() => {});
           }
         })();
@@ -785,10 +683,9 @@ export default function ChatThreadScreen() {
     };
   }, [
     conversationId,
-    user?.id,
-    isE2ee,
+    convType,
     peerId,
-    decryptMessageBatch,
+    user?.id,
     mergeMessagesDesc,
     router,
   ]);
@@ -804,28 +701,15 @@ export default function ChatThreadScreen() {
     setLoadingOlder(true);
     try {
       const res = await fetchMessages(conversationId, nextCursor, 50);
-      const decrypted = await decryptMessageBatch(
-        res.messages,
-        isE2ee,
-        peerId
-      );
-      await upsertMessages(decrypted);
-      setMessages((prev) => mergeMessagesDesc(prev, decrypted));
+      await upsertMessages(res.messages);
+      setMessages((prev) => mergeMessagesDesc(prev, res.messages));
       setNextCursor(res.next_cursor);
     } catch {
       // Ignore transient pagination error
     } finally {
       setLoadingOlder(false);
     }
-  }, [
-    nextCursor,
-    loadingOlder,
-    conversationId,
-    decryptMessageBatch,
-    isE2ee,
-    peerId,
-    mergeMessagesDesc,
-  ]);
+  }, [nextCursor, loadingOlder, conversationId, mergeMessagesDesc]);
 
   const handleDraftChange = (text: string) => {
     setDraft(text);
@@ -842,44 +726,10 @@ export default function ChatThreadScreen() {
     setSending(true);
 
     try {
-      let sent: ChatMessage;
-      if (isE2ee) {
-        const myPriv = await getLocalPrivateKey(user.id);
-        if (!myPriv) {
-          setErrorBanner(
-            "Unlock your E2EE DM key from the Messages tab before sending."
-          );
-          return;
-        }
-        const peerPub = peerId
-          ? await getOrFetchPeerPublicKey(peerId)
-          : null;
-        if (!peerPub) {
-          setErrorBanner(
-            "Recipient has not enabled E2EE keys yet. Ask them to open Direct Messages first."
-          );
-          return;
-        }
-
-        const encrypted = encryptDirectMessagePayload({
-          plaintext: trimmed,
-          conversationId,
-          senderId: user.id,
-          peerPublicKeyB64: peerPub,
-          myPrivateKey: myPriv,
-        });
-        const serverMsg = await sendChatMessage(conversationId, {
-          ...encrypted,
-          reply_to_id: replyTo?.id ?? null,
-        });
-        setCachedDecryptedText(serverMsg.id, trimmed);
-        sent = { ...serverMsg, body: trimmed };
-      } else {
-        sent = await sendChatMessage(conversationId, {
-          plaintext: trimmed,
-          reply_to_id: replyTo?.id ?? null,
-        });
-      }
+      const sent = await sendChatMessage(conversationId, {
+        plaintext: trimmed,
+        reply_to_id: replyTo?.id ?? null,
+      });
 
       await upsertMessages([sent]);
       setMessages((prev) => mergeMessagesDesc(prev, [sent]));
@@ -909,62 +759,6 @@ export default function ChatThreadScreen() {
       }
     } finally {
       setSending(false);
-    }
-  };
-
-  const handleSubmitReport = async () => {
-    if (!reportTarget || !user) return;
-    const reason = reportReason.trim();
-    if (!reason) {
-      setReportError("Please provide a reason for reporting this message.");
-      return;
-    }
-
-    setReportError(null);
-    setReportSubmitting(true);
-    try {
-      if (reportTarget.is_e2ee) {
-        const myPriv = await getLocalPrivateKey(user.id);
-        const peerPub = peerId
-          ? await getOrFetchPeerPublicKey(peerId)
-          : null;
-        if (!myPriv || !peerPub) {
-          setReportError(
-            "Unable to verify message key on this device. Unlock DMs first."
-          );
-          return;
-        }
-        const disclosure = prepareSingleMessageReportDisclosure({
-          message: reportTarget,
-          peerPublicKeyB64: peerPub,
-          myPrivateKey: myPriv,
-        });
-        if (!disclosure) {
-          setReportError("Could not decrypt this message for verification.");
-          return;
-        }
-        await reportChatMessage({
-          message_id: reportTarget.id,
-          reason,
-          revealed_plaintext: disclosure.revealed_plaintext,
-          reveal_key_b64: disclosure.reveal_key_b64,
-        });
-      } else {
-        await reportChatMessage({
-          message_id: reportTarget.id,
-          reason,
-        });
-      }
-
-      setReportTarget(null);
-      setReportReason("");
-      setStatusBanner("Report submitted for moderation review");
-    } catch (err) {
-      setReportError(
-        err instanceof Error ? err.message : "Failed to submit report."
-      );
-    } finally {
-      setReportSubmitting(false);
     }
   };
 
@@ -1016,8 +810,8 @@ export default function ChatThreadScreen() {
   );
 
   const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
-    if (!msg.body) return;
-    await Clipboard.setStringAsync(msg.body);
+    if (!msg.plaintext) return;
+    await Clipboard.setStringAsync(msg.plaintext);
     void Haptics.notificationAsync(
       Haptics.NotificationFeedbackType.Success
     ).catch(() => {});
@@ -1037,7 +831,9 @@ export default function ChatThreadScreen() {
 
   const canDeleteForEveryone = useCallback(
     (msg: ChatMessage | null): boolean => {
-      if (!msg || !user || msg.deleted_at) return false;
+      if (!msg || !user || msg.is_deleted || msg.deleted_for_everyone_at) {
+        return false;
+      }
       if (myRole === "admin" || user.role === "super_admin") return true;
       if (msg.sender_id !== user.id) return false;
       const createdMs = new Date(msg.created_at).getTime();
@@ -1055,7 +851,6 @@ export default function ChatThreadScreen() {
 
     try {
       const res = await deleteChatMessage(target.id, scope);
-      clearCachedDecryptedTextForMessage(target.id);
 
       if (scope === "me") {
         await deleteCachedMessage(target.id);
@@ -1069,15 +864,10 @@ export default function ChatThreadScreen() {
             m.id === target.id
               ? {
                   ...m,
-                  body: null,
-                  body_ciphertext: "",
-                  wrapped_msg_key: null,
-                  key_nonce: null,
-                  body_nonce: null,
-                  franking_tag: null,
-                  attachments: [],
-                  deleted_at: deletedAt,
-                  deleted_by: user.id,
+                  plaintext: null,
+                  is_deleted: true,
+                  deleted_for_everyone_at: deletedAt,
+                  reactions: [],
                 }
               : m
           )
@@ -1099,12 +889,15 @@ export default function ChatThreadScreen() {
   const renderMessageItem = useCallback(
     ({ item }: { item: ChatMessage }) => {
       const isMine = item.sender_id === user?.id;
+      const isDeleted = Boolean(
+        item.is_deleted || item.deleted_for_everyone_at
+      );
       const parentMsg = item.reply_to_id
         ? messagesById.get(item.reply_to_id)
         : undefined;
 
       let deliveryStatus: DeliveryStatus | null = null;
-      if (isMine && !item.deleted_at) {
+      if (isMine && !isDeleted) {
         if (
           convType === "dm" &&
           peerLastReadAt &&
@@ -1119,17 +912,25 @@ export default function ChatThreadScreen() {
         }
       }
 
+      const resolvedParentBody = parentMsg
+        ? parentMsg.is_deleted || parentMsg.deleted_for_everyone_at
+          ? "This message was deleted"
+          : (parentMsg.plaintext ?? null)
+        : item.reply_to
+          ? item.reply_to.is_deleted
+            ? "This message was deleted"
+            : item.reply_to.plaintext
+          : null;
+
       return (
         <MessageBubble
           item={item}
           isMine={isMine}
-          hasParent={Boolean(parentMsg)}
-          parentIsMine={parentMsg?.sender_id === user?.id}
-          parentBody={
-            parentMsg?.deleted_at
-              ? "This message was deleted"
-              : (parentMsg?.body ?? null)
+          hasParent={Boolean(parentMsg || item.reply_to)}
+          parentIsMine={
+            (parentMsg?.sender_id ?? item.reply_to?.sender_id) === user?.id
           }
+          parentBody={resolvedParentBody}
           swipeEnabled={!isBroadcastReadOnly && !isStudentDmDisabled}
           deliveryStatus={deliveryStatus}
           dateLabel={dayHeaderMap.get(item.id) ?? null}
@@ -1167,7 +968,6 @@ export default function ChatThreadScreen() {
 
         <Pressable
           style={styles.headerCenter}
-          disabled={convType === "dm"}
           onPress={() => setInfoOpen(true)}
         >
           <Text style={styles.headerTitle} numberOfLines={1}>
@@ -1187,7 +987,7 @@ export default function ChatThreadScreen() {
               </>
             ) : (
               <>
-                {isE2ee && (
+                {convType === "dm" && (
                   <Ionicons name="shield-checkmark" size={12} color="#10B981" />
                 )}
                 {isMuted && (
@@ -1198,8 +998,8 @@ export default function ChatThreadScreen() {
                   />
                 )}
                 <Text style={styles.headerSubtitle}>
-                  {isE2ee
-                    ? "End-to-End Encrypted"
+                  {convType === "dm"
+                    ? "Direct Message"
                     : convType === "broadcast"
                       ? "Broadcast Channel • Tap for info"
                       : "Group Chat • Tap for info"}
@@ -1209,21 +1009,17 @@ export default function ChatThreadScreen() {
           </View>
         </Pressable>
 
-        {convType === "dm" ? (
-          <View style={{ width: 38 }} />
-        ) : (
-          <Pressable
-            style={styles.backButton}
-            onPress={() => setInfoOpen(true)}
-            hitSlop={8}
-          >
-            <Ionicons
-              name="information-circle-outline"
-              size={20}
-              color="#F8FAFC"
-            />
-          </Pressable>
-        )}
+        <Pressable
+          style={styles.backButton}
+          onPress={() => setInfoOpen(true)}
+          hitSlop={8}
+        >
+          <Ionicons
+            name="information-circle-outline"
+            size={20}
+            color="#F8FAFC"
+          />
+        </Pressable>
       </View>
 
       {errorBanner && (
@@ -1277,14 +1073,12 @@ export default function ChatThreadScreen() {
             ListEmptyComponent={
               <View style={styles.emptyThread}>
                 <Ionicons
-                  name={isE2ee ? "lock-closed-outline" : "chatbubbles-outline"}
+                  name={convType === "dm" ? "lock-closed-outline" : "chatbubbles-outline"}
                   size={30}
                   color="#64748B"
                 />
                 <Text style={styles.emptyThreadText}>
-                  {isE2ee
-                    ? "Messages here are end-to-end encrypted."
-                    : "No messages yet. Start the conversation!"}
+                  No messages yet. Start the conversation!
                 </Text>
               </View>
             }
@@ -1304,7 +1098,7 @@ export default function ChatThreadScreen() {
                 Replying to {replyTo.sender_id === user?.id ? "yourself" : "message"}
               </Text>
               <Text style={styles.replyPreviewBody} numberOfLines={1}>
-                {replyTo.body || "Encrypted message"}
+                {replyTo.plaintext || "Message"}
               </Text>
             </View>
             <Pressable onPress={() => setReplyTo(null)} hitSlop={8}>
@@ -1332,9 +1126,7 @@ export default function ChatThreadScreen() {
             <TextInput
               ref={composerInputRef}
               style={styles.composerInput}
-              placeholder={
-                isE2ee ? "Encrypted message..." : "Write a message..."
-              }
+              placeholder="Write a message..."
               placeholderTextColor="#64748B"
               value={draft}
               onChangeText={handleDraftChange}
@@ -1372,7 +1164,9 @@ export default function ChatThreadScreen() {
           onPress={() => setActionMsg(null)}
         >
           <View style={styles.sheetCard}>
-            {actionMsg && !actionMsg.deleted_at && (
+            {actionMsg &&
+              !actionMsg.is_deleted &&
+              !actionMsg.deleted_for_everyone_at && (
               <>
                 <View style={styles.reactionBarRow}>
                   {QUICK_REACTIONS.map((emoji) => {
@@ -1403,7 +1197,10 @@ export default function ChatThreadScreen() {
               </>
             )}
 
-            {actionMsg && !actionMsg.deleted_at && actionMsg.body && (
+            {actionMsg &&
+              !actionMsg.is_deleted &&
+              !actionMsg.deleted_for_everyone_at &&
+              actionMsg.plaintext && (
               <>
                 <Pressable
                   style={styles.sheetAction}
@@ -1464,105 +1261,29 @@ export default function ChatThreadScreen() {
                 </Pressable>
               </>
             )}
-
-            <View style={styles.sheetDivider} />
-
-            <Pressable
-              style={styles.sheetAction}
-              onPress={() => {
-                setReportTarget(actionMsg);
-                setReportReason("");
-                setReportError(null);
-                setActionMsg(null);
-              }}
-            >
-              <Ionicons name="flag-outline" size={19} color="#EF4444" />
-              <Text style={[styles.sheetActionText, { color: "#EF4444" }]}>
-                Report Message
-              </Text>
-            </Pressable>
           </View>
         </Pressable>
       </Modal>
 
-      {/* Report Reason Modal */}
-      <Modal
-        visible={reportTarget !== null}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setReportTarget(null)}
-      >
-        <KeyboardAvoidingView
-          style={styles.sheetOverlay}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-        >
-          <View style={styles.reportCard}>
-            <Text style={styles.reportTitle}>Report Message</Text>
-            <Text style={styles.reportSubtitle}>
-              {reportTarget?.is_e2ee
-                ? "Only this specific message and its franking proof will be shared with campus moderation."
-                : "This message excerpt will be submitted to campus moderation."}
-            </Text>
-
-            {reportError && (
-              <View style={styles.errorBanner}>
-                <Ionicons name="alert-circle" size={16} color="#EF4444" />
-                <Text style={styles.errorBannerText}>{reportError}</Text>
-              </View>
-            )}
-
-            <TextInput
-              style={styles.reportInput}
-              placeholder="Describe the issue (e.g. harassment, spam, impersonation)..."
-              placeholderTextColor="#64748B"
-              value={reportReason}
-              onChangeText={setReportReason}
-              multiline
-              maxLength={1000}
-            />
-
-            <View style={styles.reportActions}>
-              <Pressable
-                style={styles.reportCancelBtn}
-                onPress={() => setReportTarget(null)}
-              >
-                <Text style={styles.reportCancelText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.reportSubmitBtn,
-                  reportSubmitting && styles.sendButtonDisabled,
-                ]}
-                onPress={handleSubmitReport}
-                disabled={reportSubmitting}
-              >
-                {reportSubmitting ? (
-                  <ActivityIndicator size="small" color="#F8FAFC" />
-                ) : (
-                  <Text style={styles.reportSubmitText}>Submit Report</Text>
-                )}
-              </Pressable>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-      {/* Group / Broadcast Info Drawer */}
-      {convType !== "dm" && (
-        <ConversationInfoModal
-          visible={infoOpen}
-          onClose={() => setInfoOpen(false)}
-          conversationId={conversationId}
-          title={title}
-          convType={convType}
-          initialIsMuted={isMuted}
-          initialMyRole={myRole}
-          currentUser={user}
-          refreshTrigger={infoRefreshTick}
-          onMutedChanged={setIsMuted}
-          onRoleChanged={setMyRole}
-          onLeftConversation={() => router.replace("/(tabs)/messages")}
-        />
-      )}
+      {/* Conversation Info Drawer */}
+      <ConversationInfoModal
+        visible={infoOpen}
+        onClose={() => setInfoOpen(false)}
+        conversationId={conversationId}
+        title={title}
+        convType={convType}
+        initialIsMuted={isMuted}
+        initialMyRole={myRole}
+        peerIsOnline={peerIsOnline}
+        peerAccountType={peerAccountType}
+        currentUser={user}
+        messages={messages}
+        refreshTrigger={infoRefreshTick}
+        onMutedChanged={setIsMuted}
+        onRoleChanged={setMyRole}
+        onLeftConversation={() => router.replace("/(tabs)/messages")}
+        onSafetyReportSubmitted={(bannerText) => setStatusBanner(bannerText)}
+      />
     </SafeAreaView>
   );
 }
@@ -1990,66 +1711,6 @@ const styles = StyleSheet.create({
   sheetDivider: {
     height: 1,
     backgroundColor: "#1E293B",
-  },
-  reportCard: {
-    width: "100%",
-    maxWidth: 400,
-    backgroundColor: "#111827",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    padding: 18,
-    gap: 12,
-  },
-  reportTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: "#F8FAFC",
-  },
-  reportSubtitle: {
-    fontSize: 12,
-    color: "#94A3B8",
-    lineHeight: 18,
-  },
-  reportInput: {
-    backgroundColor: "#0A0F1D",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
-    padding: 12,
-    minHeight: 84,
-    textAlignVertical: "top",
-    color: "#F8FAFC",
-    fontSize: 14,
-  },
-  reportActions: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: 10,
-    marginTop: 4,
-  },
-  reportCancelBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  reportCancelText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#94A3B8",
-  },
-  reportSubmitBtn: {
-    backgroundColor: "#EF4444",
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
-    minWidth: 112,
-    alignItems: "center",
-  },
-  reportSubmitText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#FFFFFF",
   },
   swipeReplyAction: {
     justifyContent: "center",

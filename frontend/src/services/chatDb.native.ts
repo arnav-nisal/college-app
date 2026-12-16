@@ -12,7 +12,6 @@ let writeQueue: Promise<void> = Promise.resolve();
 // In-memory fallback for web preview where expo-sqlite WASM headers may not be present
 const webConvCache = new Map<string, ConversationItem[]>();
 const webMsgCache = new Map<string, ChatMessage[]>();
-const webKeyCache = new Map<string, string>();
 
 function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
   const next = writeQueue.then(task, task);
@@ -30,14 +29,29 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
   if (!dbPromise) {
     dbPromise = (async () => {
       const db = await SQLite.openDatabaseAsync("despu_chat.db");
+      await db.execAsync("PRAGMA journal_mode = WAL;");
+
+      // Migrate legacy E2EE cache tables cleanly if old columns exist
+      const convCols = await db.getAllAsync<{ name: string }>(
+        "PRAGMA table_info(cached_conversations)"
+      );
+      if (convCols.some((col) => col.name === "is_e2ee")) {
+        await db.execAsync("DROP TABLE IF EXISTS cached_conversations;");
+      }
+      const msgCols = await db.getAllAsync<{ name: string }>(
+        "PRAGMA table_info(cached_messages)"
+      );
+      if (msgCols.some((col) => col.name === "decrypted_body")) {
+        await db.execAsync("DROP TABLE IF EXISTS cached_messages;");
+      }
+      await db.execAsync("DROP TABLE IF EXISTS cached_public_keys;");
+
       await db.execAsync(`
-        PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS cached_conversations (
           id TEXT PRIMARY KEY,
           type TEXT NOT NULL,
           tab TEXT NOT NULL,
           title TEXT,
-          is_e2ee INTEGER NOT NULL,
           unread_count INTEGER NOT NULL DEFAULT 0,
           updated_at TEXT NOT NULL,
           peer_user_id TEXT,
@@ -51,17 +65,12 @@ async function getDb(): Promise<SQLite.SQLiteDatabase | null> {
           id TEXT PRIMARY KEY,
           conversation_id TEXT NOT NULL,
           created_at TEXT NOT NULL,
-          decrypted_body TEXT,
+          plaintext TEXT,
           delivered_at TEXT,
           payload_json TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_cached_messages_conv
           ON cached_messages (conversation_id, created_at DESC);
-        CREATE TABLE IF NOT EXISTS cached_public_keys (
-          user_id TEXT PRIMARY KEY,
-          public_key TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
       `);
       const alterStatements = [
         "ALTER TABLE cached_conversations ADD COLUMN peer_user_id TEXT",
@@ -116,14 +125,13 @@ export async function upsertConversations(
         const peerLastReadAt = conv.peer_last_read_at ?? null;
         await txn.runAsync(
           `INSERT OR REPLACE INTO cached_conversations
-            (id, type, tab, title, is_e2ee, unread_count, updated_at, peer_user_id, peer_account_type, peer_dm_enabled, peer_is_online, peer_last_read_at, payload_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, type, tab, title, unread_count, updated_at, peer_user_id, peer_account_type, peer_dm_enabled, peer_is_online, peer_last_read_at, payload_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             conv.id,
             conv.type,
             tab,
             conv.title,
-            conv.is_e2ee ? 1 : 0,
             conv.unread_count,
             updatedAt,
             peerUserId,
@@ -360,13 +368,13 @@ export async function upsertMessages(messages: ChatMessage[]): Promise<void> {
       for (const msg of messages) {
         await txn.runAsync(
           `INSERT OR REPLACE INTO cached_messages
-            (id, conversation_id, created_at, decrypted_body, delivered_at, payload_json)
+            (id, conversation_id, created_at, plaintext, delivered_at, payload_json)
            VALUES (?, ?, ?, ?, ?, ?)`,
           [
             msg.id,
             msg.conversation_id,
             msg.created_at,
-            msg.body ?? null,
+            msg.plaintext ?? null,
             msg.delivered_at ?? null,
             JSON.stringify(msg),
           ]
@@ -387,10 +395,10 @@ export async function getCachedMessages(
 
   const rows = await db.getAllAsync<{
     payload_json: string;
-    decrypted_body: string | null;
+    plaintext: string | null;
     delivered_at: string | null;
   }>(
-    `SELECT payload_json, decrypted_body, delivered_at FROM cached_messages
+    `SELECT payload_json, plaintext, delivered_at FROM cached_messages
      WHERE conversation_id = ?
      ORDER BY created_at DESC
      LIMIT ?`,
@@ -401,8 +409,8 @@ export async function getCachedMessages(
   for (const row of rows) {
     try {
       const parsed = JSON.parse(row.payload_json) as ChatMessage;
-      if (row.decrypted_body !== null && parsed.body === null) {
-        parsed.body = row.decrypted_body;
+      if (row.plaintext !== null && parsed.plaintext === null) {
+        parsed.plaintext = row.plaintext;
       }
       if (row.delivered_at !== null && !parsed.delivered_at) {
         parsed.delivered_at = row.delivered_at;
@@ -415,47 +423,9 @@ export async function getCachedMessages(
   return items;
 }
 
-export async function upsertPublicKey(
-  userId: string,
-  publicKey: string,
-  updatedAt: string
-): Promise<void> {
-  const db = await getDb();
-  if (!db) {
-    webKeyCache.set(userId, publicKey);
-    return;
-  }
-
-  await enqueueWrite(() =>
-    db.withExclusiveTransactionAsync(async (txn) => {
-      await txn.runAsync(
-        `INSERT OR REPLACE INTO cached_public_keys (user_id, public_key, updated_at)
-         VALUES (?, ?, ?)`,
-        [userId, publicKey, updatedAt]
-      );
-    })
-  );
-}
-
-export async function getCachedPublicKey(
-  userId: string
-): Promise<string | null> {
-  const db = await getDb();
-  if (!db) {
-    return webKeyCache.get(userId) ?? null;
-  }
-
-  const rows = await db.getAllAsync<{ public_key: string }>(
-    "SELECT public_key FROM cached_public_keys WHERE user_id = ? LIMIT 1",
-    [userId]
-  );
-  return rows[0]?.public_key ?? null;
-}
-
 export async function clearChatCache(): Promise<void> {
   webConvCache.clear();
   webMsgCache.clear();
-  webKeyCache.clear();
 
   const db = await getDb();
   if (!db) return;
@@ -465,7 +435,6 @@ export async function clearChatCache(): Promise<void> {
       await txn.execAsync(`
         DELETE FROM cached_messages;
         DELETE FROM cached_conversations;
-        DELETE FROM cached_public_keys;
       `);
     })
   );
@@ -494,23 +463,19 @@ export async function deleteCachedMessage(messageId: string): Promise<void> {
 export async function markCachedMessageDeleted(
   messageId: string,
   deletedAt: string,
-  deletedBy: string
+  _deletedBy?: string
 ): Promise<void> {
+  void _deletedBy;
   for (const [convId, list] of webMsgCache.entries()) {
     const idx = list.findIndex((m) => m.id === messageId);
     if (idx >= 0) {
       const updated = [...list];
       updated[idx] = {
         ...updated[idx],
-        body: null,
-        body_ciphertext: "",
-        wrapped_msg_key: null,
-        key_nonce: null,
-        body_nonce: null,
-        franking_tag: null,
-        attachments: [],
-        deleted_at: deletedAt,
-        deleted_by: deletedBy,
+        plaintext: null,
+        is_deleted: true,
+        deleted_for_everyone_at: deletedAt,
+        reactions: [],
       };
       webMsgCache.set(convId, updated);
     }
@@ -530,19 +495,14 @@ export async function markCachedMessageDeleted(
         const parsed = JSON.parse(rows[0].payload_json) as ChatMessage;
         const tombstoned: ChatMessage = {
           ...parsed,
-          body: null,
-          body_ciphertext: "",
-          wrapped_msg_key: null,
-          key_nonce: null,
-          body_nonce: null,
-          franking_tag: null,
-          attachments: [],
-          deleted_at: deletedAt,
-          deleted_by: deletedBy,
+          plaintext: null,
+          is_deleted: true,
+          deleted_for_everyone_at: deletedAt,
+          reactions: [],
         };
         await txn.runAsync(
           `UPDATE cached_messages
-           SET decrypted_body = NULL, payload_json = ?
+           SET plaintext = NULL, payload_json = ?
            WHERE id = ?`,
           [JSON.stringify(tombstoned), messageId]
         );
