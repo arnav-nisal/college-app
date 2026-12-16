@@ -81,7 +81,7 @@ class ChatSocketManager {
       this.appStateSub.remove();
       this.appStateSub = null;
     }
-    this.cleanupSocket();
+    this.cleanupSocket("logout");
   }
 
   subscribe(listener: SocketListener): () => void {
@@ -145,7 +145,7 @@ class ChatSocketManager {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
       }
-      this.cleanupSocket();
+      this.cleanupSocket("background");
       return;
     }
 
@@ -212,17 +212,24 @@ class ChatSocketManager {
     };
   }
 
-  private cleanupSocket(): void {
+  private cleanupSocket(reason?: "background" | "logout"): void {
     this.stopHeartbeat();
     if (this.ws) {
       const target = this.ws;
       this.ws = null;
+      if (reason && target.readyState === WebSocket.OPEN) {
+        try {
+          target.send(JSON.stringify({ type: "away" }));
+        } catch {
+          // Ignore send errors on closing socket
+        }
+      }
       target.onopen = null;
       target.onmessage = null;
       target.onerror = null;
       target.onclose = null;
       try {
-        target.close();
+        target.close(1000, reason);
       } catch {
         // Ignore close error
       }

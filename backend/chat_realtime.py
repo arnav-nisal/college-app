@@ -238,15 +238,21 @@ class ChatRealtimeManager:
         self, user_id: UUID, is_online: bool
     ) -> None:
         dm_conv_ids = list(self._user_dm_conversations.get(user_id, set()))
-        for conv_id in dm_conv_ids:
-            await self.publish_event(
-                {
-                    "type": "presence_update",
-                    "conversation_id": str(conv_id),
-                    "user_id": str(user_id),
-                    "is_online": is_online,
-                }
+        if not dm_conv_ids:
+            return
+        await asyncio.gather(
+            *(
+                self.publish_event(
+                    {
+                        "type": "presence_update",
+                        "conversation_id": str(conv_id),
+                        "user_id": str(user_id),
+                        "is_online": is_online,
+                    }
+                )
+                for conv_id in dm_conv_ids
             )
+        )
 
     async def refresh_presence(self, user_id: UUID) -> bool:
         """Set online:{user_id} with 90s TTL at most once every 60s per user."""
@@ -427,6 +433,13 @@ async def chat_websocket(
             if event_type == "heartbeat":
                 await chat_realtime_manager.refresh_presence(user.id)
 
+            elif event_type == "away":
+                try:
+                    await websocket.close(code=1000)
+                except Exception:
+                    pass
+                break
+
             elif event_type == "typing":
                 raw_conv_id = payload.get("conversation_id")
                 if not raw_conv_id:
@@ -466,8 +479,10 @@ async def chat_websocket(
     finally:
         is_now_offline = chat_realtime_manager.disconnect(websocket, user.id)
         if is_now_offline:
-            await chat_realtime_manager.clear_presence(user.id)
-            await chat_realtime_manager.broadcast_presence_to_dm_peers(
-                user.id, False
+            await asyncio.gather(
+                chat_realtime_manager.clear_presence(user.id),
+                chat_realtime_manager.broadcast_presence_to_dm_peers(
+                    user.id, False
+                ),
             )
             chat_realtime_manager._user_dm_conversations.pop(user.id, None)

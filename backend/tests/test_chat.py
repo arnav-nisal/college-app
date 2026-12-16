@@ -614,6 +614,19 @@ def test_websocket_auth_rejection_and_live_fanout(tmp_path):
                     assert evt["type"] == "new_message"
                     assert evt["conversation_id"] == conv_id
                     assert evt["message"]["body"] == "Hello over WebSocket!"
+
+                # DM presence check: User 2 sends away -> User 1 receives offline presence_update
+                dm = tc.post(
+                    "/chat/conversations/dm",
+                    json={"recipient_id": u2_id},
+                    headers={"Authorization": f"Bearer {t1}"},
+                )
+                assert dm.status_code == 200
+                ws2.send_json({"type": "away"})
+                presence_evt = ws1.receive_json()
+                assert presence_evt["type"] == "presence_update"
+                assert presence_evt["user_id"] == u2_id
+                assert presence_evt["is_online"] is False
     finally:
         app.dependency_overrides.clear()
         ws_engine.sync_engine.dispose()
