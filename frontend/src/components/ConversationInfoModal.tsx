@@ -96,25 +96,25 @@ const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 function triggerLightHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   }
 }
 
 function triggerMediumHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 }
 
 function triggerSelectionHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.selectionAsync();
+    Haptics.selectionAsync().catch(() => {});
   }
 }
 
 function triggerNotificationHaptic(type: Haptics.NotificationFeedbackType) {
   if (Platform.OS !== "web") {
-    void Haptics.notificationAsync(type);
+    Haptics.notificationAsync(type).catch(() => {});
   }
 }
 
@@ -153,7 +153,7 @@ function getCampusBadge(member: ConversationMemberItem): {
       label: "Student",
       bg: Colors.primarySoft,
       border: Colors.primaryBorder,
-      color: Colors.primary,
+      color: Colors.primaryDeep,
     };
   }
   return null;
@@ -188,7 +188,7 @@ function getAvatarTone(member: ConversationMemberItem): {
   return {
     bg: Colors.primarySoft,
     border: Colors.primaryBorder,
-    color: Colors.primary,
+    color: Colors.primaryDeep,
   };
 }
 
@@ -752,7 +752,7 @@ export default function ConversationInfoModal({
                           : {
                               bg: Colors.primarySoft,
                               border: Colors.primaryBorder,
-                              color: Colors.primary,
+                              color: Colors.primaryDeep,
                             };
                       return (
                         <View
@@ -796,7 +796,7 @@ export default function ConversationInfoModal({
                                   label: "Student",
                                   bg: Colors.primarySoft,
                                   border: Colors.primaryBorder,
-                                  color: Colors.primary,
+                                  color: Colors.primaryDeep,
                                 }
                               : null;
                         return peerBadge ? (

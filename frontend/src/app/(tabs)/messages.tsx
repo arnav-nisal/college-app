@@ -81,6 +81,14 @@ function triggerLightHaptic(): void {
   }
 }
 
+function showAlert(title: string, message: string): void {
+  if (Platform.OS === "web") {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
+
 function formatConversationTime(iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -135,7 +143,7 @@ function getRoleAccent(role?: string | null): {
   return {
     bg: Colors.primarySoft,
     border: Colors.primaryBorder,
-    fg: Colors.primary,
+    fg: Colors.primaryDeep,
   };
 }
 
@@ -172,7 +180,7 @@ const ConversationRow = React.memo(function ConversationRow({
       : {
           bg: Colors.primarySoft,
           border: Colors.primaryBorder,
-          fg: Colors.primary,
+          fg: Colors.primaryDeep,
         };
 
   return (
@@ -303,13 +311,11 @@ export default function MessagesScreen() {
   }, [groups, dms]);
 
   const canCreateGroups =
-    user?.account_type === "faculty" ||
     user?.role === "staff" ||
     user?.role === "head" ||
     user?.role === "admin" ||
     user?.role === "super_admin";
 
-  const isFacultyOnly = user?.role === "staff" || user?.role === "head";
   const isSuperAdmin = user?.role === "super_admin";
 
   const loadConversations = useCallback(
@@ -382,8 +388,12 @@ export default function MessagesScreen() {
       }
 
       if (event.type === "message_deleted") {
-        const markDeletedInList = (prev: ConversationItem[]) =>
-          prev.map((c) => {
+        const markDeletedInList = (
+          tab: InboxTab,
+          prev: ConversationItem[]
+        ) => {
+          let changed = false;
+          const next = prev.map((c) => {
             if (
               c.id !== event.conversation_id ||
               !c.latest_message ||
@@ -391,20 +401,26 @@ export default function MessagesScreen() {
             ) {
               return c;
             }
+            changed = true;
             return {
               ...c,
+              last_message_preview: "This message was deleted",
               latest_message: {
                 ...c.latest_message,
-                body: null,
-                body_ciphertext: "",
-                deleted_at: event.deleted_at,
-                deleted_by: event.deleted_by,
+                plaintext: null,
+                is_deleted: true,
+                deleted_for_everyone_at: event.deleted_at,
                 reactions: [],
               },
             };
           });
-        setGroups(markDeletedInList);
-        setDms(markDeletedInList);
+          if (changed) {
+            void upsertConversations(tab, next);
+          }
+          return next;
+        };
+        setGroups((prev) => markDeletedInList("groups", prev));
+        setDms((prev) => markDeletedInList("dms", prev));
         return;
       }
 
@@ -555,7 +571,7 @@ export default function MessagesScreen() {
       );
     } catch (err) {
       setSilenceStudentNotificationsLocal(!nextVal);
-      Alert.alert(
+      showAlert(
         "Could Not Update Setting",
         err instanceof Error
           ? err.message
@@ -837,7 +853,7 @@ export default function MessagesScreen() {
       </View>
 
       {/* Faculty After-Hours Quiet Mode Bar */}
-      {activeTab === "dms" && isFacultyOnly && (
+      {activeTab === "dms" && canCreateGroups && (
         <Animated.View
           entering={bannerEnter}
           exiting={bannerExit}
@@ -965,7 +981,7 @@ export default function MessagesScreen() {
                   ? canCreateGroups
                     ? "Create a class group or official broadcast to get started."
                     : "Faculty-created groups and official broadcasts will appear here."
-                  : "Tap the compose button above to start an encrypted conversation."}
+                  : "Tap the compose button above to start a cloud-synced direct message."}
               </Text>
             </Animated.View>
           }
@@ -1590,7 +1606,7 @@ const styles = StyleSheet.create({
     color: Colors.textMuted,
   },
   convTimeUnread: {
-    color: Colors.primary,
+    color: Colors.primaryDeep,
     fontWeight: "700",
   },
   convBottomRow: {
@@ -1777,7 +1793,7 @@ const styles = StyleSheet.create({
   },
   selectedCountText: {
     fontSize: 12,
-    color: Colors.primary,
+    color: Colors.primaryDeep,
     fontWeight: "700",
   },
   modalSearchContainer: {

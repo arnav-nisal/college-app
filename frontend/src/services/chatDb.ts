@@ -25,19 +25,62 @@ export async function getCachedConversations(
   return webConvCache.get(tab) ?? [];
 }
 
-export async function updatePeerDmStatusInCache(
-  peerUserId: string,
-  dmEnabled: boolean
+export async function applyIncomingMessageToConversationCache(
+  msg: ChatMessage,
+  isActiveChat: boolean,
+  currentUserId?: string
+): Promise<void> {
+  const preview = msg.is_deleted
+    ? "This message was deleted"
+    : (msg.plaintext ?? "");
+  const shouldIncrement = !isActiveChat && msg.sender_id !== currentUserId;
+
+  for (const [tabKey, list] of webConvCache.entries()) {
+    let changed = false;
+    const next = list.map((c) => {
+      if (c.id !== msg.conversation_id) return c;
+      if (c.latest_message?.id === msg.id) return c;
+      changed = true;
+      return {
+        ...c,
+        latest_message: msg,
+        last_message_preview: preview || c.last_message_preview,
+        unread_count: shouldIncrement ? (c.unread_count ?? 0) + 1 : c.unread_count,
+      };
+    });
+    if (changed) {
+      next.sort((a, b) => {
+        const aTime = a.latest_message?.created_at || a.created_at;
+        const bTime = b.latest_message?.created_at || b.created_at;
+        return aTime < bTime ? 1 : aTime > bTime ? -1 : 0;
+      });
+      webConvCache.set(tabKey, next);
+    }
+  }
+}
+
+export async function applyMessageDeletedToConversationCache(
+  conversationId: string,
+  messageId: string,
+  deletedAt: string
 ): Promise<void> {
   for (const [tabKey, list] of webConvCache.entries()) {
     let changed = false;
     const next = list.map((c) => {
-      if ((c.peer_user_id ?? c.peer?.id) !== peerUserId) return c;
+      if (c.id !== conversationId || c.latest_message?.id !== messageId) {
+        return c;
+      }
       changed = true;
       return {
         ...c,
-        peer_dm_enabled: dmEnabled,
-        peer: c.peer ? { ...c.peer, dm_enabled: dmEnabled } : null,
+        last_message_preview: "This message was deleted",
+        latest_message: {
+          ...c.latest_message,
+          plaintext: null,
+          is_deleted: true,
+          deleted_for_everyone_at: deletedAt,
+          reactions: [],
+        },
       };
     });
     if (changed) {

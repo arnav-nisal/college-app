@@ -25,13 +25,13 @@ export const Colors = {
   // Text hierarchy (deep espresso -> cocoa -> stone)
   textPrimary: "#3F1A0D",
   textSecondary: "#6C5849",
-  textMuted: "#8B796A",
+  textMuted: "#6B5A4C",
 
   // Role & semantic accents
   // Student: Warm Amber
   primary: "#D9821E",        // accessible dark amber for text/icons on parchment
   primaryBright: "#F29D26",  // vibrant amber for dots, pills, CTA circles
-  primaryDeep: "#B86B14",
+  primaryDeep: "#8C4F0B",
   primarySoft: "rgba(242, 157, 38, 0.14)",
   primaryBorder: "rgba(217, 130, 30, 0.30)",
 
@@ -42,7 +42,7 @@ export const Colors = {
   facultyBorder: "rgba(66, 27, 14, 0.22)",
 
   // HOD / Leadership: Warm Terracotta-Gold
-  gold: "#A86217",
+  gold: "#8F510E",
   goldLight: "#C47A24",
   goldSoft: "rgba(196, 122, 36, 0.14)",
   goldBorder: "rgba(168, 98, 23, 0.30)",

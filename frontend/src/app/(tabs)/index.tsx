@@ -319,7 +319,7 @@ export default function HomeScreen() {
             </View>
             <Text style={styles.quickTitle}>Messages</Text>
             <Text style={styles.quickSubtitle}>
-              Groups, broadcasts & E2EE DMs
+              Groups, broadcasts & cloud-synced DMs
             </Text>
           </ScalePressable>
 

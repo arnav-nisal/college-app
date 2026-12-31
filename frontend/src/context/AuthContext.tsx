@@ -38,7 +38,6 @@ interface AuthContextType {
   ) => Promise<User>;
   signInAsDemoFaculty: (resetOnboarding?: boolean) => Promise<User>;
   updateProfile: (payload: OnboardingPayload) => Promise<User>;
-  setDmEnabledLocal: (enabled: boolean) => void;
   setHideNotificationPreviewsLocal: (hidden: boolean) => void;
   setSilenceStudentNotificationsLocal: (enabled: boolean) => void;
   signOut: () => Promise<void>;
@@ -180,10 +179,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     []
   );
 
-  const setDmEnabledLocal = useCallback((enabled: boolean) => {
-    setUser((prev) => (prev ? { ...prev, dm_enabled: enabled } : prev));
-  }, []);
-
   const setHideNotificationPreviewsLocal = useCallback((hidden: boolean) => {
     setUser((prev) =>
       prev ? { ...prev, hide_notification_previews: hidden } : prev
@@ -223,7 +218,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       signInWithGoogle,
       signInAsDemoFaculty,
       updateProfile,
-      setDmEnabledLocal,
       setHideNotificationPreviewsLocal,
       setSilenceStudentNotificationsLocal,
       signOut,
@@ -236,7 +230,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       signInWithGoogle,
       signInAsDemoFaculty,
       updateProfile,
-      setDmEnabledLocal,
       setHideNotificationPreviewsLocal,
       setSilenceStudentNotificationsLocal,
       signOut,

@@ -408,6 +408,10 @@ export default function ChatThreadScreen() {
   const [convType, setConvType] = useState<ConversationType>(
     (params.type as ConversationType) || "group"
   );
+  const convTypeRef = useRef<ConversationType>(convType);
+  useEffect(() => {
+    convTypeRef.current = convType;
+  }, [convType]);
   const [myRole, setMyRole] = useState(params.my_role || "member");
   const [peerId, setPeerId] = useState(params.peer_id || "");
   const [peerAccountType, setPeerAccountType] = useState<
@@ -454,7 +458,7 @@ export default function ChatThreadScreen() {
 
   const sendScale = useSharedValue(1);
   const sendAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: sendScale.value }],
+    transform: [{ scale: sendScale.get() }],
   }));
 
   const isFacultyOrAdmin =
@@ -646,7 +650,7 @@ export default function ChatThreadScreen() {
           const res = await fetchMessages(conversationId, null, 30);
           await upsertMessages(res.messages);
           setMessages((prev) => mergeMessagesDesc(prev, res.messages));
-          if (convType === "dm") {
+          if (convTypeRef.current === "dm") {
             const dmsRes = await fetchConversations("dms");
             const live = dmsRes.conversations.find(
               (c) => c.id === conversationId
@@ -797,7 +801,6 @@ export default function ChatThreadScreen() {
     };
   }, [
     conversationId,
-    convType,
     peerId,
     user?.id,
     mergeMessagesDesc,
@@ -1262,16 +1265,6 @@ export default function ChatThreadScreen() {
           />
         )}
 
-        {typingName && (
-          <Animated.View
-            entering={ENTER_BANNER}
-            exiting={EXIT_BANNER}
-            style={styles.typingBar}
-          >
-            <Text style={styles.typingText}>{typingName} is typing...</Text>
-          </Animated.View>
-        )}
-
         {replyTo && (
           <Animated.View
             entering={ENTER_BANNER}
@@ -1638,7 +1631,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   headerSubtitleTyping: {
-    color: Colors.primary,
+    color: Colors.primaryDeep,
     fontWeight: "600",
   },
   errorBanner: {
@@ -1892,19 +1885,6 @@ const styles = StyleSheet.create({
   },
   bubbleTimeMine: {
     color: OUTGOING_META_COLOR,
-  },
-  typingBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 5,
-  },
-  typingText: {
-    fontSize: 12,
-    color: Colors.primary,
-    fontStyle: "italic",
-    fontWeight: "500",
   },
   replyPreviewBar: {
     flexDirection: "row",

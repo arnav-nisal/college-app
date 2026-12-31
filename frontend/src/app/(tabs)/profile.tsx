@@ -88,6 +88,14 @@ const triggerNotificationHaptic = (
   Haptics.notificationAsync(type).catch(() => {});
 };
 
+const showAlert = (title: string, message: string) => {
+  if (Platform.OS === "web") {
+    window.alert(`${title}\n\n${message}`);
+    return;
+  }
+  Alert.alert(title, message);
+};
+
 type RoleTheme = {
   accent: string;
   headerBg: string;
@@ -262,10 +270,10 @@ export default function ProfileScreen() {
       if (isFaculty) {
         await updateProfile({
           department: facultyDepartment.trim(),
-          designation: designation.trim() || null,
-          school: school.trim() || null,
-          office_location: officeLocation.trim() || null,
-          bio: bio.trim() || null,
+          designation: designation.trim(),
+          school: school.trim(),
+          office_location: officeLocation.trim(),
+          bio: bio.trim(),
         });
       } else {
         await updateProfile({
@@ -274,7 +282,7 @@ export default function ProfileScreen() {
           academic_year: academicYear,
           semester,
           division,
-          bio: bio.trim() || null,
+          bio: bio.trim(),
         });
       }
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
@@ -309,7 +317,7 @@ export default function ProfileScreen() {
     } catch (err) {
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setSilenceStudentNotificationsLocal(!nextValue);
-      Alert.alert(
+      showAlert(
         "Notification Setting Error",
         err instanceof Error
           ? err.message
@@ -332,7 +340,7 @@ export default function ProfileScreen() {
       const res = await testPushNotification();
       setPushDiag(getPushDiagnostics());
       triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
-      Alert.alert(
+      showAlert(
         "Test Notification Sent",
         `Dispatched to ${res.tokens_targeted} registered device(s).`
       );
@@ -343,7 +351,7 @@ export default function ProfileScreen() {
         err instanceof ApiError || err instanceof Error
           ? err.message
           : "Failed to send test notification.";
-      Alert.alert("Push Test Failed", msg);
+      showAlert("Push Test Failed", msg);
     } finally {
       setIsTestingPush(false);
     }
@@ -931,7 +939,7 @@ export default function ProfileScreen() {
                     Haptics.NotificationFeedbackType.Error
                   );
                   setHideNotificationPreviewsLocal(!nextVal);
-                  Alert.alert(
+                  showAlert(
                     "Privacy Setting Error",
                     err instanceof Error
                       ? err.message

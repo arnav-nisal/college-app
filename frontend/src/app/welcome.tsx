@@ -2,6 +2,7 @@ import React from "react";
 import {
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -79,8 +80,12 @@ export default function WelcomeScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "bottom"]}>
-      <View
-        style={[
+      <ScrollView
+        bounces={false}
+        alwaysBounceVertical={false}
+        overScrollMode="never"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[
           styles.container,
           {
             paddingHorizontal: horizontalPadding,
@@ -354,7 +359,7 @@ export default function WelcomeScreen() {
             </Text>
           </View>
         </Animated.View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -379,12 +384,11 @@ const styles = StyleSheet.create({
     backgroundColor: PALETTE.canvas,
   },
   container: {
-    flex: 1,
+    flexGrow: 1,
     justifyContent: "space-between",
     maxWidth: 480,
     width: "100%",
     alignSelf: "center",
-    overflow: "hidden",
   },
   topMetaSection: {
     position: "relative",

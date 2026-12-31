@@ -83,6 +83,10 @@ export function setActiveConversationId(conversationId: string | null): void {
   activeConversationId = conversationId;
 }
 
+export function getActiveConversationId(): string | null {
+  return activeConversationId;
+}
+
 export function getPushDiagnostics(): PushDiagnostics {
   return { ...pushDiagnostics };
 }
@@ -175,7 +179,7 @@ export async function registerForPushNotificationsAsync(): Promise<
         name: "Campus Messages",
         importance: AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
-        lightColor: "#38BDF8",
+        lightColor: "#F29D26",
       });
     }
 

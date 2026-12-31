@@ -212,15 +212,6 @@ export async function completeOnboarding(
 // Chat API Endpoints
 // ---------------------------------------------------------------------------
 
-export async function updateDmSettings(
-  dmEnabled: boolean
-): Promise<{ dm_enabled: boolean }> {
-  return request<{ dm_enabled: boolean }>("/chat/settings/dm", {
-    method: "PATCH",
-    body: JSON.stringify({ dm_enabled: dmEnabled }),
-  });
-}
-
 export async function updateChatPrivacySettings(payload: {
   hide_notification_previews?: boolean;
   silence_student_notifications_after_hours?: boolean;

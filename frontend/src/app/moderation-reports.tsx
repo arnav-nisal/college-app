@@ -51,25 +51,25 @@ const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 function triggerLightHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
   }
 }
 
 function triggerMediumHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 }
 
 function triggerSelectionHaptic() {
   if (Platform.OS !== "web") {
-    void Haptics.selectionAsync();
+    Haptics.selectionAsync().catch(() => {});
   }
 }
 
 function triggerNotificationHaptic(type: Haptics.NotificationFeedbackType) {
   if (Platform.OS !== "web") {
-    void Haptics.notificationAsync(type);
+    Haptics.notificationAsync(type).catch(() => {});
   }
 }
 

@@ -172,13 +172,23 @@ export default function LoginScreen() {
             "Access Restricted: Only verified @despu.edu.in accounts are permitted to sign in.";
           reportError(msg);
           if (msg.toLowerCase().includes("faculty")) {
-            Alert.alert("Wrong Portal", msg, [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Switch to Faculty Login",
-                onPress: () => router.replace("/faculty-login"),
-              },
-            ]);
+            if (Platform.OS === "web") {
+              if (
+                window.confirm(
+                  `Wrong Portal\n\n${msg}\n\nSwitch to Faculty Login?`
+                )
+              ) {
+                router.replace("/faculty-login");
+              }
+            } else {
+              Alert.alert("Wrong Portal", msg, [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Switch to Faculty Login",
+                  onPress: () => router.replace("/faculty-login"),
+                },
+              ]);
+            }
           }
           return;
         }
@@ -464,11 +474,9 @@ export default function LoginScreen() {
                   />
                 </View>
                 <View style={styles.highlightTextCol}>
-                  <Text style={styles.highlightTitle}>
-                    Encrypted Direct Messaging
-                  </Text>
+                  <Text style={styles.highlightTitle}>Direct Messaging</Text>
                   <Text style={styles.highlightSubtitle}>
-                    Protected communication with peers and faculty
+                    Cloud-synced communication with peers and faculty
                   </Text>
                 </View>
               </View>

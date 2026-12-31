@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet } from "react-native";
 import { Tabs } from "expo-router";
 import * as Haptics from "expo-haptics";
@@ -58,26 +58,27 @@ function TabIcon({
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+  const mountedRef = useRef(true);
+
+  const syncUnread = useCallback(async () => {
+    try {
+      const [groups, dms] = await Promise.all([
+        getCachedConversations("groups"),
+        getCachedConversations("dms"),
+      ]);
+      if (!mountedRef.current) return;
+      const total = [...groups, ...dms].reduce(
+        (sum, c) => sum + (c.unread_count || 0),
+        0
+      );
+      setUnreadMessagesCount(total);
+    } catch {
+      // Ignore SQLite read errors before DB init
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    const syncUnread = async () => {
-      try {
-        const [groups, dms] = await Promise.all([
-          getCachedConversations("groups"),
-          getCachedConversations("dms"),
-        ]);
-        if (!active) return;
-        const total = [...groups, ...dms].reduce(
-          (sum, c) => sum + (c.unread_count || 0),
-          0
-        );
-        setUnreadMessagesCount(total);
-      } catch {
-        // Ignore SQLite read errors before DB init
-      }
-    };
-
+    mountedRef.current = true;
     const rafId = requestAnimationFrame(() => {
       void syncUnread();
     });
@@ -90,12 +91,12 @@ export default function TabLayout() {
       void syncUnread();
     });
     return () => {
-      active = false;
+      mountedRef.current = false;
       cancelAnimationFrame(rafId);
       unsubSocket();
       unsubReconnect();
     };
-  }, []);
+  }, [syncUnread]);
 
   const bottomPadding = Math.max(
     insets.bottom,
@@ -129,13 +130,14 @@ export default function TabLayout() {
           letterSpacing: 0.1,
         },
       }}
-      screenListeners={{
+      screenListeners={({ navigation }) => ({
         tabPress: () => {
-          if (Platform.OS !== "web") {
+          void syncUnread();
+          if (Platform.OS !== "web" && !navigation.isFocused()) {
             Haptics.selectionAsync().catch(() => {});
           }
         },
-      }}
+      })}
     >
       <Tabs.Screen
         name="index"

@@ -183,13 +183,23 @@ export default function FacultyLoginScreen() {
             "Access Restricted: Only verified @despu.edu.in faculty accounts are permitted.";
           reportError(msg);
           if (msg.toLowerCase().includes("student")) {
-            Alert.alert("Wrong Portal", msg, [
-              { text: "Cancel", style: "cancel" },
-              {
-                text: "Switch to Student Login",
-                onPress: () => router.replace("/login"),
-              },
-            ]);
+            if (Platform.OS === "web") {
+              if (
+                window.confirm(
+                  `Wrong Portal\n\n${msg}\n\nSwitch to Student Login?`
+                )
+              ) {
+                router.replace("/login");
+              }
+            } else {
+              Alert.alert("Wrong Portal", msg, [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Switch to Student Login",
+                  onPress: () => router.replace("/login"),
+                },
+              ]);
+            }
           }
           return;
         }

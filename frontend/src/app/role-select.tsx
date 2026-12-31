@@ -53,10 +53,13 @@ const triggerLightHaptic = () => {
 
 const showPortalInfo = () => {
   triggerLightHaptic();
-  Alert.alert(
-    "DESPU Connect",
-    "Institutional Google Sign-In (@despu.edu.in) is required. For access issues, contact your department coordinator."
-  );
+  const message =
+    "Institutional Google Sign-In (@despu.edu.in) is required. For access issues, contact your department coordinator.";
+  if (Platform.OS === "web") {
+    window.alert(`DESPU Connect\n\n${message}`);
+  } else {
+    Alert.alert("DESPU Connect", message);
+  }
 };
 
 export default function RoleSelectScreen() {
@@ -305,8 +308,8 @@ export default function RoleSelectScreen() {
                   </View>
 
                   <Text style={styles.cardDescription}>
-                    Access class broadcasts, encrypted DMs, schedules, and your
-                    Digital Student ID.
+                    Access class broadcasts, cloud-synced DMs, schedules, and
+                    your Digital Student ID.
                   </Text>
 
                   <View style={styles.cardBottomRow}>

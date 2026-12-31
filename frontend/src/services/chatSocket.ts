@@ -1,14 +1,16 @@
 import { AppState, AppStateStatus } from "react-native";
 import { getApiBaseUrl } from "./api";
 import {
+  applyIncomingMessageToConversationCache,
+  applyMessageDeletedToConversationCache,
   applyReactionEventInCache,
   markCachedMessageDeleted,
   removeCachedConversation,
-  updatePeerDmStatusInCache,
   updatePeerLastReadAtInCache,
   updatePeerOnlineStatusInCache,
   upsertMessages,
 } from "./chatDb";
+import { getActiveConversationId } from "./chatPush";
 import type { ChatRealtimeEvent } from "../types/chat";
 
 type SocketListener = (event: ChatRealtimeEvent) => void;
@@ -276,15 +278,15 @@ class ChatSocketManager {
 
     if (parsed.type === "new_message" && parsed.message) {
       await upsertMessages([parsed.message]);
-      const convSubs = this.conversationListeners.get(parsed.conversation_id);
-      if (convSubs) {
-        for (const listener of convSubs) {
-          listener(parsed);
-        }
-      }
-      for (const listener of this.listeners) {
-        listener(parsed);
-      }
+      const isActiveChat =
+        Boolean(getActiveConversationId()) &&
+        getActiveConversationId() === parsed.conversation_id;
+      await applyIncomingMessageToConversationCache(
+        parsed.message,
+        isActiveChat,
+        this.userId ?? undefined
+      );
+      this.notifyListeners(parsed, parsed.conversation_id);
       return;
     }
 
@@ -294,31 +296,12 @@ class ChatSocketManager {
         parsed.deleted_at,
         parsed.deleted_by
       );
-      const convSubs = this.conversationListeners.get(parsed.conversation_id);
-      if (convSubs) {
-        for (const listener of convSubs) {
-          listener(parsed);
-        }
-      }
-      for (const listener of this.listeners) {
-        listener(parsed);
-      }
-      return;
-    }
-
-    if (parsed.type === "user_dm_status" && parsed.user_id) {
-      await updatePeerDmStatusInCache(parsed.user_id, parsed.dm_enabled);
-      if (parsed.conversation_id) {
-        const convSubs = this.conversationListeners.get(parsed.conversation_id);
-        if (convSubs) {
-          for (const listener of convSubs) {
-            listener(parsed);
-          }
-        }
-      }
-      for (const listener of this.listeners) {
-        listener(parsed);
-      }
+      await applyMessageDeletedToConversationCache(
+        parsed.conversation_id,
+        parsed.message_id,
+        parsed.deleted_at
+      );
+      this.notifyListeners(parsed, parsed.conversation_id);
       return;
     }
 
