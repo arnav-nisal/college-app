@@ -1,16 +1,30 @@
 import "react-native-get-random-values";
-import React, { useEffect } from "react";
-import { ActivityIndicator, View } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useReducedMotion } from "react-native-reanimated";
 import { Stack, useRouter, useSegments } from "expo-router";
+import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { AuthProvider, useAuth } from "../context/AuthContext";
+import { AnimatedSplash } from "../components/AnimatedSplash";
+import { Colors } from "../constants/theme";
 import { subscribeToNotificationTaps } from "../services/chatPush";
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function RouteGate() {
   const { user, isLoading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+  const [splashDone, setSplashDone] = useState(false);
+  const handleSplashFinish = useCallback(() => setSplashDone(true), []);
+  const reducedMotion = useReducedMotion();
+  const warmPushAnimation = reducedMotion
+    ? "fade"
+    : Platform.OS === "ios"
+      ? "default"
+      : "slide_from_right";
 
   useEffect(() => {
     if (isLoading) return;
@@ -51,38 +65,79 @@ function RouteGate() {
     });
   }, [user, router]);
 
-  if (isLoading) {
-    return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: "center",
-          alignItems: "center",
-          backgroundColor: "#0A0F1D",
-        }}
-      >
-        <ActivityIndicator size="large" color="#38BDF8" />
-      </View>
-    );
-  }
-
   return (
-    <>
-      <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="welcome" options={{ headerShown: false }} />
-        <Stack.Screen name="role-select" options={{ headerShown: false }} />
-        <Stack.Screen name="login" options={{ headerShown: false }} />
-        <Stack.Screen name="faculty-login" options={{ headerShown: false }} />
-        <Stack.Screen name="onboarding" options={{ headerShown: false }} />
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="chat/[id]" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="moderation-reports"
-          options={{ headerShown: false }}
-        />
-      </Stack>
-    </>
+    <View style={{ flex: 1, backgroundColor: Colors.parchmentLight }}>
+      <StatusBar style="dark" />
+      {!isLoading && (
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: Colors.bg },
+          }}
+        >
+          <Stack.Screen
+            name="welcome"
+            options={{
+              animation: "fade",
+              animationDuration: 260,
+              contentStyle: { backgroundColor: Colors.parchmentLight },
+            }}
+          />
+          <Stack.Screen
+            name="role-select"
+            options={{
+              animation: warmPushAnimation,
+              contentStyle: { backgroundColor: Colors.parchmentLight },
+            }}
+          />
+          <Stack.Screen
+            name="login"
+            options={{
+              animation: warmPushAnimation,
+              contentStyle: { backgroundColor: Colors.parchmentLight },
+            }}
+          />
+          <Stack.Screen
+            name="faculty-login"
+            options={{
+              animation: warmPushAnimation,
+              contentStyle: { backgroundColor: Colors.parchmentLight },
+            }}
+          />
+          <Stack.Screen
+            name="onboarding"
+            options={{
+              animation: "fade",
+              contentStyle: { backgroundColor: Colors.bg },
+            }}
+          />
+          <Stack.Screen
+            name="(tabs)"
+            options={{
+              animation: "fade",
+              contentStyle: { backgroundColor: Colors.bg },
+            }}
+          />
+          <Stack.Screen
+            name="chat/[id]"
+            options={{
+              animation: warmPushAnimation,
+              contentStyle: { backgroundColor: Colors.bg },
+            }}
+          />
+          <Stack.Screen
+            name="moderation-reports"
+            options={{
+              animation: warmPushAnimation,
+              contentStyle: { backgroundColor: Colors.bg },
+            }}
+          />
+        </Stack>
+      )}
+      {!splashDone && (
+        <AnimatedSplash isReady={!isLoading} onFinish={handleSplashFinish} />
+      )}
+    </View>
   );
 }
 

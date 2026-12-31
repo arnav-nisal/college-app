@@ -17,8 +17,23 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  FadeOut,
+  ReduceMotion,
+} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
-import { CardElevation, Colors, Radii } from "../../constants/theme";
+import {
+  CardElevation,
+  Colors,
+  DASH_COUNT,
+  Radii,
+  SERIF_FONT,
+  Spacing,
+} from "../../constants/theme";
 import {
   ApiError,
   testPushNotification,
@@ -36,15 +51,130 @@ import {
   SOET_YEARS,
 } from "../../constants/academics";
 
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+
+const idCardEnter = FadeInDown.duration(300)
+  .easing(EASE_OUT)
+  .withInitialValues({
+    opacity: 0,
+    transform: [{ translateY: 8 }],
+  })
+  .reduceMotion(ReduceMotion.System);
+
+const bannerEnter = FadeIn.duration(200)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+
+const bannerExit = FadeOut.duration(180)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+
+const DASH_ITEMS = Array.from({ length: DASH_COUNT }, (_, i) => i);
+
+const triggerSelectionHaptic = () => {
+  if (Platform.OS === "web") return;
+  Haptics.selectionAsync().catch(() => {});
+};
+
+const triggerImpactHaptic = (style: Haptics.ImpactFeedbackStyle) => {
+  if (Platform.OS === "web") return;
+  Haptics.impactAsync(style).catch(() => {});
+};
+
+const triggerNotificationHaptic = (
+  type: Haptics.NotificationFeedbackType
+) => {
+  if (Platform.OS === "web") return;
+  Haptics.notificationAsync(type).catch(() => {});
+};
+
+type RoleTheme = {
+  accent: string;
+  headerBg: string;
+  headerText: string;
+  badgeBg: string;
+  badgeText: string;
+  soft: string;
+  border: string;
+  cardTitle: string;
+};
+
+const getRoleTheme = (role?: string, isFaculty?: boolean): RoleTheme => {
+  switch (role?.toLowerCase()) {
+    case "super_admin":
+      return {
+        accent: Colors.rose,
+        headerBg: Colors.rose,
+        headerText: Colors.inkOnDark,
+        badgeBg: Colors.roseSoft,
+        badgeText: Colors.rose,
+        soft: Colors.roseSoft,
+        border: Colors.roseBorder,
+        cardTitle: isFaculty ? "DESPU FACULTY ID CARD" : "DESPU CAMPUS ID CARD",
+      };
+    case "head":
+      return {
+        accent: Colors.gold,
+        headerBg: Colors.gold,
+        headerText: Colors.inkOnDark,
+        badgeBg: Colors.goldSoft,
+        badgeText: Colors.gold,
+        soft: Colors.goldSoft,
+        border: Colors.goldBorder,
+        cardTitle: "DESPU FACULTY ID CARD",
+      };
+    case "staff":
+      return {
+        accent: Colors.faculty,
+        headerBg: Colors.faculty,
+        headerText: Colors.inkOnDark,
+        badgeBg: Colors.facultySoft,
+        badgeText: Colors.faculty,
+        soft: Colors.facultySoft,
+        border: Colors.facultyBorder,
+        cardTitle: "DESPU FACULTY ID CARD",
+      };
+    default:
+      if (isFaculty) {
+        return {
+          accent: Colors.faculty,
+          headerBg: Colors.faculty,
+          headerText: Colors.inkOnDark,
+          badgeBg: Colors.facultySoft,
+          badgeText: Colors.faculty,
+          soft: Colors.facultySoft,
+          border: Colors.facultyBorder,
+          cardTitle: "DESPU FACULTY ID CARD",
+        };
+      }
+      return {
+        accent: Colors.primary,
+        headerBg: Colors.primaryBright,
+        headerText: Colors.inkOnAccent,
+        badgeBg: Colors.primarySoft,
+        badgeText: Colors.primaryDeep,
+        soft: Colors.primarySoft,
+        border: Colors.primaryBorder,
+        cardTitle: "DESPU STUDENT ID CARD",
+      };
+  }
+};
+
 export default function ProfileScreen() {
   const router = useRouter();
   const {
     user,
     updateProfile,
     setHideNotificationPreviewsLocal,
+    setSilenceStudentNotificationsLocal,
     signOut,
   } = useAuth();
   const isFaculty = user?.account_type === "faculty";
+  const canSilenceStudentAlerts =
+    isFaculty ||
+    user?.role === "staff" ||
+    user?.role === "head" ||
+    user?.role === "super_admin";
   const fp = user?.faculty_profile;
   const [isSigningOut, setIsSigningOut] = useState(false);
 
@@ -66,8 +196,8 @@ export default function ProfileScreen() {
   const [editError, setEditError] = useState<string | null>(null);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
 
-  // Direct messaging toggle state
-  const [isTogglingDm, setIsTogglingDm] = useState(false);
+  // Notification privacy & quiet hours toggle state
+  const [isTogglingQuietHours, setIsTogglingQuietHours] = useState(false);
   const [isTogglingPrivacy, setIsTogglingPrivacy] = useState(false);
 
   // Push diagnostics & test state
@@ -86,6 +216,7 @@ export default function ProfileScreen() {
   }, [saveBanner]);
 
   const openEditModal = () => {
+    triggerImpactHaptic(Haptics.ImpactFeedbackStyle.Light);
     setAcademicYear(user?.academic_year || "");
     setSemester(user?.semester || "");
     setDivision(user?.division || "");
@@ -99,6 +230,7 @@ export default function ProfileScreen() {
   };
 
   const handleSelectYear = (yr: string) => {
+    triggerSelectionHaptic();
     setAcademicYear(yr);
     if (!SOET_SEMESTER_MAP[yr]?.includes(semester)) {
       setSemester("");
@@ -115,6 +247,7 @@ export default function ProfileScreen() {
   const handleSaveProfile = async () => {
     setEditError(null);
     if (!isEditValid) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setEditError(
         isFaculty
           ? "Please enter your department."
@@ -123,6 +256,7 @@ export default function ProfileScreen() {
       return;
     }
 
+    triggerImpactHaptic(Haptics.ImpactFeedbackStyle.Light);
     setIsSaving(true);
     try {
       if (isFaculty) {
@@ -143,9 +277,11 @@ export default function ProfileScreen() {
           bio: bio.trim() || null,
         });
       }
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       setIsEditOpen(false);
       setSaveBanner("Profile updated");
     } catch (err: unknown) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       if (err instanceof ApiError) {
         setEditError(err.message);
       } else if (err instanceof Error) {
@@ -158,24 +294,35 @@ export default function ProfileScreen() {
     }
   };
 
-  const handleToggleDm = async (nextValue: boolean) => {
-    if (isTogglingDm) return;
-    setIsTogglingDm(true);
+  const handleToggleQuietHours = async (nextValue: boolean) => {
+    if (isTogglingQuietHours) return;
+    triggerSelectionHaptic();
+    setIsTogglingQuietHours(true);
+    setSilenceStudentNotificationsLocal(nextValue);
     try {
-      await updateProfile({
-        ...(isFaculty ? {} : { college_id: extractedPrn || undefined }),
-        department: user?.department || SOET_DEPARTMENT,
-        dm_enabled: nextValue,
+      const res = await updateChatPrivacySettings({
+        silence_student_notifications_after_hours: nextValue,
       });
-    } catch (err: unknown) {
-      console.warn("Failed to toggle DM preference:", err);
+      setSilenceStudentNotificationsLocal(
+        res.silence_student_notifications_after_hours
+      );
+    } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
+      setSilenceStudentNotificationsLocal(!nextValue);
+      Alert.alert(
+        "Notification Setting Error",
+        err instanceof Error
+          ? err.message
+          : "Failed to update after-hours quiet mode setting."
+      );
     } finally {
-      setIsTogglingDm(false);
+      setIsTogglingQuietHours(false);
     }
   };
 
   const handleTestPushNotification = async () => {
     if (isTestingPush) return;
+    triggerImpactHaptic(Haptics.ImpactFeedbackStyle.Light);
     setIsTestingPush(true);
     try {
       if (pushDiag.status !== "registered") {
@@ -184,12 +331,14 @@ export default function ProfileScreen() {
       }
       const res = await testPushNotification();
       setPushDiag(getPushDiagnostics());
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       Alert.alert(
         "Test Notification Sent",
         `Dispatched to ${res.tokens_targeted} registered device(s).`
       );
     } catch (err: unknown) {
       setPushDiag(getPushDiagnostics());
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       const msg =
         err instanceof ApiError || err instanceof Error
           ? err.message
@@ -218,6 +367,7 @@ export default function ProfileScreen() {
   };
 
   const handleSignOut = async () => {
+    triggerImpactHaptic(Haptics.ImpactFeedbackStyle.Medium);
     setIsSigningOut(true);
     try {
       await signOut();
@@ -225,19 +375,6 @@ export default function ProfileScreen() {
       console.warn("Sign out error:", err);
     } finally {
       setIsSigningOut(false);
-    }
-  };
-
-  const getRoleColor = (role?: string) => {
-    switch (role?.toLowerCase()) {
-      case "super_admin":
-        return "#F43F5E";
-      case "head":
-        return "#A855F7";
-      case "staff":
-        return "#10B981";
-      default:
-        return "#38BDF8";
     }
   };
 
@@ -267,7 +404,7 @@ export default function ProfileScreen() {
     }
   };
 
-  const roleColor = getRoleColor(user?.role);
+  const roleTheme = getRoleTheme(user?.role, isFaculty);
   const initials = (user?.full_name || "DP")
     .split(" ")
     .map((n) => n[0])
@@ -276,17 +413,24 @@ export default function ProfileScreen() {
     .toUpperCase();
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
         {/* Top Header */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>Profile</Text>
+          <View>
+            <Text style={styles.headerEyebrow}>Campus Dossier</Text>
+            <Text style={styles.headerTitle}>Profile</Text>
+          </View>
           <View style={styles.headerRight}>
             <View style={styles.domainBadge}>
-              <Ionicons name="shield-checkmark" size={13} color="#10B981" />
+              <Ionicons
+                name="shield-checkmark"
+                size={13}
+                color={Colors.emerald}
+              />
               <Text style={styles.domainBadgeText}>despu.edu.in</Text>
             </View>
             <Pressable
@@ -296,8 +440,14 @@ export default function ProfileScreen() {
               ]}
               onPress={openEditModal}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Edit profile"
             >
-              <Ionicons name="create-outline" size={16} color="#38BDF8" />
+              <Ionicons
+                name="create-outline"
+                size={15}
+                color={Colors.faculty}
+              />
               <Text style={styles.editHeaderButtonText}>Edit</Text>
             </Pressable>
           </View>
@@ -305,296 +455,419 @@ export default function ProfileScreen() {
 
         {/* Save Confirmation Banner */}
         {saveBanner && (
-          <View style={styles.successBanner}>
-            <Ionicons name="checkmark-circle" size={16} color="#10B981" />
+          <Animated.View
+            entering={bannerEnter}
+            exiting={bannerExit}
+            style={styles.successBanner}
+          >
+            <Ionicons
+              name="checkmark-circle"
+              size={16}
+              color={Colors.emerald}
+            />
             <Text style={styles.successBannerText}>{saveBanner}</Text>
-          </View>
+          </Animated.View>
         )}
 
-        {/* Digital Campus ID Card */}
-        <View
+        {/* HERO: Digital Campus ID Card */}
+        <Animated.View
+          entering={idCardEnter}
           style={[
             styles.identityCard,
-            isFaculty && styles.facultyIdentityCard,
+            { borderColor: roleTheme.border },
           ]}
         >
-          {isFaculty && (
-            <View style={styles.facultyCardHeader}>
-              <Text style={styles.facultyCardHeaderText}>
-                DESPU FACULTY ID CARD
-              </Text>
-              <View style={styles.facultyCategoryBadge}>
-                <Text style={styles.facultyCategoryBadgeText}>
-                  {getFacultyCategoryLabel(fp?.faculty_category)}
-                </Text>
-              </View>
-            </View>
-          )}
-
-          <View style={styles.identityTopRow}>
-            {user?.avatar_url ? (
-              <Image
-                source={{ uri: user.avatar_url }}
-                style={[
-                  styles.avatarImage,
-                  isFaculty && { borderColor: roleColor },
-                ]}
-              />
-            ) : (
+          {/* Role Accent Header Strip */}
+          <View
+            style={[
+              styles.cardAccentBar,
+              { backgroundColor: roleTheme.headerBg },
+            ]}
+          >
+            <View style={styles.cardAccentLeft}>
               <View
                 style={[
-                  styles.avatarFallback,
-                  { backgroundColor: `${roleColor}20` },
-                  isFaculty && { borderColor: roleColor },
+                  styles.cardAccentDot,
+                  { backgroundColor: roleTheme.headerText },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.cardAccentTitle,
+                  { color: roleTheme.headerText },
                 ]}
               >
-                <Text style={[styles.avatarInitials, { color: roleColor }]}>
-                  {initials}
-                </Text>
-              </View>
-            )}
+                {roleTheme.cardTitle}
+              </Text>
+            </View>
 
-            <View style={styles.identityMeta}>
-              <Text style={styles.fullName} numberOfLines={2}>
-                {user?.full_name || "Campus Member"}
+            <View
+              style={[
+                styles.cardAccentPill,
+                isFaculty ||
+                user?.role === "head" ||
+                user?.role === "super_admin"
+                  ? styles.cardAccentPillDark
+                  : styles.cardAccentPillAmber,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.cardAccentPillText,
+                  { color: roleTheme.headerText },
+                ]}
+              >
+                {isFaculty
+                  ? getFacultyCategoryLabel(fp?.faculty_category)
+                  : "ESTD. 1884"}
               </Text>
-              <Text style={styles.emailText} numberOfLines={1}>
-                {user?.email}
-              </Text>
-              <View style={styles.badgeRow}>
-                {isFaculty ? (
-                  <>
-                    <View
-                      style={[
-                        styles.roleBadge,
-                        {
-                          backgroundColor: `${roleColor}18`,
-                          borderColor: `${roleColor}40`,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.roleBadgeText, { color: roleColor }]}>
-                        {getAccessLevelLabel(user?.access_level)}
-                      </Text>
-                    </View>
-                    {user?.access_level === 100 && (
-                      <View style={styles.superAdminControlsBadge}>
-                        <Ionicons
-                          name="shield-checkmark"
-                          size={11}
-                          color="#F43F5E"
-                        />
-                        <Text style={styles.superAdminControlsText}>
-                          Super Admin Controls
-                        </Text>
-                      </View>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <View
-                      style={[
-                        styles.roleBadge,
-                        {
-                          backgroundColor: `${roleColor}18`,
-                          borderColor: `${roleColor}40`,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.roleBadgeText, { color: roleColor }]}>
-                        {(user?.role || "student").toUpperCase()}
-                      </Text>
-                    </View>
-                    {extractedPrn ? (
-                      <View style={styles.prnPill}>
-                        <Text style={styles.prnPillText}>PRN {extractedPrn}</Text>
-                      </View>
-                    ) : null}
-                  </>
-                )}
-              </View>
             </View>
           </View>
 
-          {/* Academic / Faculty Details */}
-          {isFaculty ? (
-            <View style={styles.detailsSection}>
-              <View style={styles.fullRowItem}>
-                <Text style={styles.detailLabel}>Designation</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    !fp?.designation && styles.detailPlaceholder,
-                  ]}
-                >
-                  {fp?.designation || "Not set — tap Edit to add"}
-                </Text>
+          {/* Double-rim inner dossier container */}
+          <View style={styles.dossierOuterPad}>
+            <View style={styles.dossierFrame}>
+              {/* Four L-shaped corner brackets */}
+              <View pointerEvents="none" style={styles.cornerTopLeft} />
+              <View pointerEvents="none" style={styles.cornerTopRight} />
+              <View pointerEvents="none" style={styles.cornerBottomLeft} />
+              <View pointerEvents="none" style={styles.cornerBottomRight} />
+
+              {/* Subtle Devanagari / DESPU watermark */}
+              <View pointerEvents="none" style={styles.watermarkLayer}>
+                <Text style={styles.watermarkDevanagari}>ज्ञानानुसन्धाने</Text>
+                <Text style={styles.watermarkLatin}>DESPU</Text>
               </View>
 
-              <View style={styles.fullRowItem}>
-                <Text style={styles.detailLabel}>Department</Text>
-                <Text style={styles.detailValue}>
-                  {fp?.department || user?.department || "Not set"}
-                </Text>
-              </View>
-
-              <View style={styles.fullRowItem}>
-                <Text style={styles.detailLabel}>School</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    !fp?.school && styles.detailPlaceholder,
-                  ]}
-                >
-                  {fp?.school || "Not set"}
-                </Text>
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>Office / Cabin</Text>
-                  <Text
+              {/* Identity Top Row */}
+              <View style={styles.identityTopRow}>
+                {user?.avatar_url ? (
+                  <Image
+                    source={{ uri: user.avatar_url }}
                     style={[
-                      styles.detailValue,
-                      !fp?.office_location && styles.detailPlaceholder,
+                      styles.avatarImage,
+                      { borderColor: roleTheme.accent },
+                    ]}
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.avatarFallback,
+                      {
+                        backgroundColor: roleTheme.soft,
+                        borderColor: roleTheme.accent,
+                      },
                     ]}
                   >
-                    {fp?.office_location || "Not set"}
-                  </Text>
-                </View>
+                    <Text
+                      style={[
+                        styles.avatarInitials,
+                        { color: roleTheme.badgeText },
+                      ]}
+                    >
+                      {initials}
+                    </Text>
+                  </View>
+                )}
 
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>Employee ID</Text>
-                  <Text
-                    style={[
-                      styles.detailValue,
-                      !(fp?.employee_id || user?.college_id) &&
-                        styles.detailPlaceholder,
-                    ]}
-                  >
-                    {fp?.employee_id || user?.college_id || "Not assigned"}
+                <View style={styles.identityMeta}>
+                  <Text style={styles.fullName} numberOfLines={2}>
+                    {user?.full_name || "Campus Member"}
                   </Text>
+                  <Text style={styles.emailText} numberOfLines={1} selectable>
+                    {user?.email}
+                  </Text>
+                  <Text style={styles.mottoLine} numberOfLines={1}>
+                    Deccan Education Society · Pune
+                  </Text>
+
+                  <View style={styles.badgeRow}>
+                    {isFaculty ? (
+                      <>
+                        <View
+                          style={[
+                            styles.roleBadge,
+                            {
+                              backgroundColor: roleTheme.badgeBg,
+                              borderColor: roleTheme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.roleBadgeText,
+                              { color: roleTheme.badgeText },
+                            ]}
+                          >
+                            {getAccessLevelLabel(user?.access_level)}
+                          </Text>
+                        </View>
+                        {user?.access_level === 100 && (
+                          <View style={styles.superAdminControlsBadge}>
+                            <Ionicons
+                              name="shield-checkmark"
+                              size={11}
+                              color={Colors.rose}
+                            />
+                            <Text style={styles.superAdminControlsText}>
+                              Super Admin Controls
+                            </Text>
+                          </View>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <View
+                          style={[
+                            styles.roleBadge,
+                            {
+                              backgroundColor: roleTheme.badgeBg,
+                              borderColor: roleTheme.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.roleBadgeText,
+                              { color: roleTheme.badgeText },
+                            ]}
+                          >
+                            {(user?.role || "student").toUpperCase()}
+                          </Text>
+                        </View>
+                        {extractedPrn ? (
+                          <View style={styles.prnPill}>
+                            <Text style={styles.prnPillText} selectable>
+                              PRN {extractedPrn}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </>
+                    )}
+                  </View>
                 </View>
+              </View>
+
+              {/* Signature 9-dash amber rule */}
+              <View style={styles.dashRuleRow} accessibilityElementsHidden>
+                {DASH_ITEMS.map((idx) => (
+                  <View key={idx} style={styles.dashSegment} />
+                ))}
+              </View>
+
+              {/* Academic / Faculty Details */}
+              {isFaculty ? (
+                <View style={styles.detailsSection}>
+                  <View style={styles.fullRowItem}>
+                    <Text style={styles.detailLabel}>DESIGNATION</Text>
+                    <Text
+                      style={[
+                        styles.detailValue,
+                        !fp?.designation && styles.detailPlaceholder,
+                      ]}
+                    >
+                      {fp?.designation || "Not set — tap Edit to add"}
+                    </Text>
+                  </View>
+
+                  <View style={styles.fullRowItem}>
+                    <Text style={styles.detailLabel}>DEPARTMENT</Text>
+                    <Text style={styles.detailValue}>
+                      {fp?.department || user?.department || "Not set"}
+                    </Text>
+                  </View>
+
+                  <View style={styles.fullRowItem}>
+                    <Text style={styles.detailLabel}>SCHOOL</Text>
+                    <Text
+                      style={[
+                        styles.detailValue,
+                        !fp?.school && styles.detailPlaceholder,
+                      ]}
+                    >
+                      {fp?.school || "Not set"}
+                    </Text>
+                  </View>
+
+                  <View style={styles.twoColRow}>
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>OFFICE / CABIN</Text>
+                      <Text
+                        style={[
+                          styles.detailValue,
+                          !fp?.office_location && styles.detailPlaceholder,
+                        ]}
+                      >
+                        {fp?.office_location || "Not set"}
+                      </Text>
+                    </View>
+
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>EMPLOYEE ID</Text>
+                      <Text
+                        style={[
+                          styles.detailValue,
+                          !(fp?.employee_id || user?.college_id) &&
+                            styles.detailPlaceholder,
+                        ]}
+                        selectable
+                      >
+                        {fp?.employee_id || user?.college_id || "Not assigned"}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.detailsSection}>
+                  <View style={styles.fullRowItem}>
+                    <Text style={styles.detailLabel}>ACADEMIC PROGRAM</Text>
+                    <Text
+                      style={[
+                        styles.detailValue,
+                        !user?.program && styles.detailPlaceholder,
+                      ]}
+                    >
+                      {user?.program || "Not selected — tap Edit to set"}
+                    </Text>
+                  </View>
+
+                  <View style={styles.fullRowItem}>
+                    <Text style={styles.detailLabel}>
+                      SCHOOL / DEPARTMENT
+                    </Text>
+                    <Text style={styles.detailValue}>
+                      {user?.department || SOET_DEPARTMENT}
+                    </Text>
+                  </View>
+
+                  <View style={styles.twoColRow}>
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>ACADEMIC YEAR</Text>
+                      <Text
+                        style={[
+                          styles.detailValue,
+                          !user?.academic_year && styles.detailPlaceholder,
+                        ]}
+                      >
+                        {user?.academic_year || "Not set"}
+                      </Text>
+                    </View>
+
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>SEMESTER</Text>
+                      <Text
+                        style={[
+                          styles.detailValue,
+                          !user?.semester && styles.detailPlaceholder,
+                        ]}
+                      >
+                        {user?.semester || "Not set"}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.twoColRow}>
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>CLASS DIVISION</Text>
+                      <Text
+                        style={[
+                          styles.detailValue,
+                          !user?.division && styles.detailPlaceholder,
+                        ]}
+                      >
+                        {user?.division || "Not set"}
+                      </Text>
+                    </View>
+
+                    <View style={styles.colItem}>
+                      <Text style={styles.detailLabel}>COLLEGE ID / PRN</Text>
+                      <Text style={styles.detailValue} selectable>
+                        {extractedPrn || "Not assigned"}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              )}
+
+              {/* Bio Section */}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.bioContainer,
+                  pressed && styles.bioContainerPressed,
+                ]}
+                onPress={openEditModal}
+                accessibilityRole="button"
+                accessibilityLabel="Edit bio"
+              >
+                <View style={styles.bioHeaderRow}>
+                  <Text style={styles.detailLabel}>ABOUT</Text>
+                  <Ionicons
+                    name="pencil-outline"
+                    size={13}
+                    color={Colors.textMuted}
+                  />
+                </View>
+                {user?.bio ? (
+                  <Text style={styles.bioText}>{user.bio}</Text>
+                ) : (
+                  <Text style={styles.bioEmptyText}>
+                    Add a short bio so peers and faculty know your interests.
+                  </Text>
+                )}
+              </Pressable>
+
+              {/* Subtle dossier colophon */}
+              <View style={styles.dossierFooter}>
+                <Text style={styles.dossierFooterMotto}>Union is Strength</Text>
+                <Text style={styles.dossierFooterMeta}>
+                  {user?.is_profile_complete ? "VERIFIED ID" : "DRAFT ID"}
+                </Text>
               </View>
             </View>
-          ) : (
-            <View style={styles.detailsSection}>
-              <View style={styles.fullRowItem}>
-                <Text style={styles.detailLabel}>Academic Program</Text>
-                <Text
-                  style={[
-                    styles.detailValue,
-                    !user?.program && styles.detailPlaceholder,
-                  ]}
-                >
-                  {user?.program || "Not selected — tap Edit to set"}
-                </Text>
-              </View>
-
-              <View style={styles.fullRowItem}>
-                <Text style={styles.detailLabel}>School / Department</Text>
-                <Text style={styles.detailValue}>
-                  {user?.department || SOET_DEPARTMENT}
-                </Text>
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>Academic Year</Text>
-                  <Text
-                    style={[
-                      styles.detailValue,
-                      !user?.academic_year && styles.detailPlaceholder,
-                    ]}
-                  >
-                    {user?.academic_year || "Not set"}
-                  </Text>
-                </View>
-
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>Semester</Text>
-                  <Text
-                    style={[
-                      styles.detailValue,
-                      !user?.semester && styles.detailPlaceholder,
-                    ]}
-                  >
-                    {user?.semester || "Not set"}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.twoColRow}>
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>Class Division</Text>
-                  <Text
-                    style={[
-                      styles.detailValue,
-                      !user?.division && styles.detailPlaceholder,
-                    ]}
-                  >
-                    {user?.division || "Not set"}
-                  </Text>
-                </View>
-
-                <View style={styles.colItem}>
-                  <Text style={styles.detailLabel}>College ID / PRN</Text>
-                  <Text style={styles.detailValue}>
-                    {extractedPrn || "Not assigned"}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          )}
-
-          {/* Bio Section */}
-          <Pressable
-            style={({ pressed }) => [
-              styles.bioContainer,
-              pressed && { opacity: 0.75 },
-            ]}
-            onPress={openEditModal}
-          >
-            <View style={styles.bioHeaderRow}>
-              <Text style={styles.detailLabel}>About</Text>
-              <Ionicons name="pencil-outline" size={13} color="#64748B" />
-            </View>
-            {user?.bio ? (
-              <Text style={styles.bioText}>{user.bio}</Text>
-            ) : (
-              <Text style={styles.bioEmptyText}>
-                Add a short bio so peers and faculty know your interests.
-              </Text>
-            )}
-          </Pressable>
-        </View>
+          </View>
+        </Animated.View>
 
         {/* Campus Preferences */}
         <View style={styles.sectionCard}>
           <Text style={styles.sectionHeader}>Campus Preferences</Text>
 
-          <View style={styles.preferenceRow}>
-            <View style={styles.preferenceLeft}>
-              <View style={styles.prefIconBox}>
-                <Ionicons name="chatbubbles-outline" size={18} color="#38BDF8" />
+          {canSilenceStudentAlerts && (
+            <>
+              <View style={styles.preferenceRow}>
+                <View style={styles.preferenceLeft}>
+                  <View style={[styles.prefIconBox, styles.prefIconBoxFaculty]}>
+                    <Ionicons
+                      name="moon-outline"
+                      size={18}
+                      color={Colors.faculty}
+                    />
+                  </View>
+                  <View style={styles.prefTextGroup}>
+                    <Text style={styles.preferenceTitle}>
+                      Silence Student Notifications
+                    </Text>
+                    <Text style={styles.preferenceSubtitle}>
+                      Mute student alerts outside Mon–Fri, 9 AM – 5 PM IST
+                    </Text>
+                  </View>
+                </View>
+                <Switch
+                  value={Boolean(user?.silence_student_notifications_after_hours)}
+                  onValueChange={handleToggleQuietHours}
+                  disabled={isTogglingQuietHours}
+                  trackColor={{
+                    false: Colors.border,
+                    true: Colors.faculty,
+                  }}
+                  thumbColor={Colors.card}
+                  ios_backgroundColor={Colors.border}
+                  accessibilityLabel="Silence student notifications after hours"
+                />
               </View>
-              <View style={styles.prefTextGroup}>
-                <Text style={styles.preferenceTitle}>Direct Messaging</Text>
-                <Text style={styles.preferenceSubtitle}>
-                  Allow messages from campus peers & faculty
-                </Text>
-              </View>
-            </View>
-            <Switch
-              value={Boolean(user?.dm_enabled)}
-              onValueChange={handleToggleDm}
-              disabled={isTogglingDm}
-              trackColor={{ false: "#1E293B", true: "rgba(56, 189, 248, 0.4)" }}
-              thumbColor={user?.dm_enabled ? "#38BDF8" : "#64748B"}
-            />
-          </View>
 
-          <View style={styles.divider} />
+              <View style={styles.divider} />
+            </>
+          )}
 
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
@@ -602,7 +875,7 @@ export default function ProfileScreen() {
                 <Ionicons
                   name="checkmark-done-circle-outline"
                   size={18}
-                  color="#10B981"
+                  color={Colors.emerald}
                 />
               </View>
               <View style={styles.prefTextGroup}>
@@ -623,8 +896,12 @@ export default function ProfileScreen() {
 
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
-              <View style={styles.prefIconBox}>
-                <Ionicons name="eye-off-outline" size={18} color="#38BDF8" />
+              <View style={[styles.prefIconBox, styles.prefIconBoxFaculty]}>
+                <Ionicons
+                  name="eye-off-outline"
+                  size={18}
+                  color={Colors.faculty}
+                />
               </View>
               <View style={styles.prefTextGroup}>
                 <Text style={styles.preferenceTitle}>
@@ -639,6 +916,7 @@ export default function ProfileScreen() {
               value={Boolean(user?.hide_notification_previews)}
               onValueChange={async (nextVal) => {
                 if (isTogglingPrivacy) return;
+                triggerSelectionHaptic();
                 setIsTogglingPrivacy(true);
                 setHideNotificationPreviewsLocal(nextVal);
                 try {
@@ -649,6 +927,9 @@ export default function ProfileScreen() {
                     res.hide_notification_previews
                   );
                 } catch (err) {
+                  triggerNotificationHaptic(
+                    Haptics.NotificationFeedbackType.Error
+                  );
                   setHideNotificationPreviewsLocal(!nextVal);
                   Alert.alert(
                     "Privacy Setting Error",
@@ -661,10 +942,12 @@ export default function ProfileScreen() {
                 }
               }}
               disabled={isTogglingPrivacy}
-              trackColor={{ false: "#1E293B", true: "rgba(56, 189, 248, 0.4)" }}
-              thumbColor={
-                user?.hide_notification_previews ? "#38BDF8" : "#64748B"
-              }
+              trackColor={{
+                false: Colors.border,
+                true: Colors.faculty,
+              }}
+              thumbColor={Colors.card}
+              ios_backgroundColor={Colors.border}
             />
           </View>
 
@@ -672,16 +955,20 @@ export default function ProfileScreen() {
 
           <View style={styles.preferenceRow}>
             <View style={styles.preferenceLeft}>
-              <View style={styles.prefIconBox}>
+              <View style={[styles.prefIconBox, styles.prefIconBoxAmber]}>
                 <Ionicons
                   name="notifications-outline"
                   size={18}
-                  color="#38BDF8"
+                  color={Colors.primary}
                 />
               </View>
               <View style={styles.prefTextGroup}>
                 <Text style={styles.preferenceTitle}>Push Notifications</Text>
-                <Text style={styles.preferenceSubtitle} numberOfLines={2}>
+                <Text
+                  style={styles.preferenceSubtitle}
+                  numberOfLines={2}
+                  selectable
+                >
                   {getPushStatusLabel()}
                 </Text>
               </View>
@@ -690,13 +977,15 @@ export default function ProfileScreen() {
               style={({ pressed }) => [
                 styles.testPushButton,
                 pressed && styles.pressedScale,
-                isTestingPush && { opacity: 0.6 },
+                isTestingPush && styles.disabledOpacity,
               ]}
               onPress={handleTestPushNotification}
               disabled={isTestingPush}
+              accessibilityRole="button"
+              accessibilityLabel="Test push notification"
             >
               {isTestingPush ? (
-                <ActivityIndicator size="small" color="#38BDF8" />
+                <ActivityIndicator size="small" color={Colors.primaryDeep} />
               ) : (
                 <Text style={styles.testPushButtonText}>Test Notification</Text>
               )}
@@ -709,9 +998,15 @@ export default function ProfileScreen() {
               <Pressable
                 style={({ pressed }) => [
                   styles.preferenceRow,
-                  pressed && { opacity: 0.8 },
+                  styles.interactiveRow,
+                  pressed && styles.interactiveRowPressed,
                 ]}
-                onPress={() => router.push("/moderation-reports")}
+                onPress={() => {
+                  triggerImpactHaptic(Haptics.ImpactFeedbackStyle.Light);
+                  router.push("/moderation-reports");
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open moderation reports"
               >
                 <View style={styles.preferenceLeft}>
                   <View style={[styles.prefIconBox, styles.prefIconBoxRose]}>
@@ -750,13 +1045,21 @@ export default function ProfileScreen() {
             ]}
             onPress={handleSignOut}
             disabled={isSigningOut}
+            accessibilityRole="button"
+            accessibilityLabel="Sign out of DESPU account"
           >
             {isSigningOut ? (
-              <ActivityIndicator size="small" color="#EF4444" />
+              <ActivityIndicator size="small" color={Colors.danger} />
             ) : (
               <>
-                <Ionicons name="log-out-outline" size={19} color="#EF4444" />
-                <Text style={styles.signOutText}>Sign Out of DESPU Account</Text>
+                <Ionicons
+                  name="log-out-outline"
+                  size={19}
+                  color={Colors.danger}
+                />
+                <Text style={styles.signOutText}>
+                  Sign Out of DESPU Account
+                </Text>
               </>
             )}
           </Pressable>
@@ -784,7 +1087,12 @@ export default function ProfileScreen() {
               <Pressable
                 onPress={() => setIsEditOpen(false)}
                 hitSlop={10}
-                style={styles.modalCancelBtn}
+                style={({ pressed }) => [
+                  styles.modalCancelBtn,
+                  pressed && styles.pressedOpacity,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel editing profile"
               >
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </Pressable>
@@ -796,11 +1104,16 @@ export default function ProfileScreen() {
                 style={({ pressed }) => [
                   styles.modalSaveBtn,
                   (!isEditValid || isSaving) && styles.modalSaveBtnDisabled,
-                  pressed && styles.pressedScale,
+                  pressed &&
+                    isEditValid &&
+                    !isSaving &&
+                    styles.modalSaveBtnPressed,
                 ]}
+                accessibilityRole="button"
+                accessibilityLabel="Save profile changes"
               >
                 {isSaving ? (
-                  <ActivityIndicator size="small" color="#0A0F1D" />
+                  <ActivityIndicator size="small" color={Colors.inkOnDark} />
                 ) : (
                   <Text style={styles.modalSaveText}>Save</Text>
                 )}
@@ -813,10 +1126,20 @@ export default function ProfileScreen() {
               keyboardShouldPersistTaps="handled"
             >
               {editError && (
-                <View style={styles.errorBanner}>
-                  <Ionicons name="alert-circle" size={18} color="#EF4444" />
-                  <Text style={styles.errorText}>{editError}</Text>
-                </View>
+                <Animated.View
+                  entering={bannerEnter}
+                  exiting={bannerExit}
+                  style={styles.errorBanner}
+                >
+                  <Ionicons
+                    name="alert-circle"
+                    size={18}
+                    color={Colors.danger}
+                  />
+                  <Text style={styles.errorText} selectable>
+                    {editError}
+                  </Text>
+                </Animated.View>
               )}
 
               {isFaculty ? (
@@ -826,7 +1149,7 @@ export default function ProfileScreen() {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. Assistant Professor"
-                      placeholderTextColor="#64748B"
+                      placeholderTextColor={Colors.textMuted}
                       value={designation}
                       onChangeText={setDesignation}
                       maxLength={128}
@@ -838,7 +1161,7 @@ export default function ProfileScreen() {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. Computer Science & Engineering"
-                      placeholderTextColor="#64748B"
+                      placeholderTextColor={Colors.textMuted}
                       value={facultyDepartment}
                       onChangeText={setFacultyDepartment}
                       maxLength={128}
@@ -850,7 +1173,7 @@ export default function ProfileScreen() {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. School of Engineering & Technology"
-                      placeholderTextColor="#64748B"
+                      placeholderTextColor={Colors.textMuted}
                       value={school}
                       onChangeText={setSchool}
                       maxLength={128}
@@ -858,11 +1181,13 @@ export default function ProfileScreen() {
                   </View>
 
                   <View style={styles.fieldGroup}>
-                    <Text style={styles.fieldLabel}>Office / Cabin Location</Text>
+                    <Text style={styles.fieldLabel}>
+                      Office / Cabin Location
+                    </Text>
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. SOET Block B, Room 304"
-                      placeholderTextColor="#64748B"
+                      placeholderTextColor={Colors.textMuted}
                       value={officeLocation}
                       onChangeText={setOfficeLocation}
                       maxLength={128}
@@ -874,10 +1199,18 @@ export default function ProfileScreen() {
                   {/* Locked Academic Program */}
                   {user?.program ? (
                     <View style={styles.fieldGroup}>
-                      <Text style={styles.fieldLabel}>SOET Academic Program</Text>
+                      <Text style={styles.fieldLabel}>
+                        SOET Academic Program
+                      </Text>
                       <View style={styles.lockedProgramBox}>
-                        <Text style={styles.lockedProgramText}>{user.program}</Text>
-                        <Ionicons name="lock-closed-outline" size={16} color="#64748B" />
+                        <Text style={styles.lockedProgramText}>
+                          {user.program}
+                        </Text>
+                        <Ionicons
+                          name="lock-closed-outline"
+                          size={16}
+                          color={Colors.textMuted}
+                        />
                       </View>
                     </View>
                   ) : null}
@@ -891,9 +1224,10 @@ export default function ProfileScreen() {
                         return (
                           <Pressable
                             key={yr}
-                            style={[
+                            style={({ pressed }) => [
                               styles.gridChip,
                               selected && styles.optionCardSelected,
+                              pressed && styles.pressedScale,
                             ]}
                             onPress={() => handleSelectYear(yr)}
                           >
@@ -921,11 +1255,15 @@ export default function ProfileScreen() {
                           return (
                             <Pressable
                               key={sem}
-                              style={[
+                              style={({ pressed }) => [
                                 styles.gridChip,
                                 selected && styles.optionCardSelected,
+                                pressed && styles.pressedScale,
                               ]}
-                              onPress={() => setSemester(sem)}
+                              onPress={() => {
+                                triggerSelectionHaptic();
+                                setSemester(sem);
+                              }}
                             >
                               <Text
                                 style={[
@@ -944,7 +1282,7 @@ export default function ProfileScreen() {
                         <Ionicons
                           name="information-circle-outline"
                           size={16}
-                          color="#64748B"
+                          color={Colors.textMuted}
                         />
                         <Text style={styles.awaitingText}>
                           Select an academic year above to choose your semester.
@@ -962,11 +1300,15 @@ export default function ProfileScreen() {
                         return (
                           <Pressable
                             key={div}
-                            style={[
+                            style={({ pressed }) => [
                               styles.divisionChip,
                               selected && styles.optionCardSelected,
+                              pressed && styles.pressedScale,
                             ]}
-                            onPress={() => setDivision(div)}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setDivision(div);
+                            }}
                           >
                             <Text
                               style={[
@@ -993,7 +1335,7 @@ export default function ProfileScreen() {
                 <TextInput
                   style={[styles.input, styles.multilineInput]}
                   placeholder="Introduce yourself to peers and professors..."
-                  placeholderTextColor="#64748B"
+                  placeholderTextColor={Colors.textMuted}
                   value={bio}
                   onChangeText={setBio}
                   multiline
@@ -1017,144 +1359,234 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 18,
     paddingBottom: 36,
-    gap: 16,
+    gap: Spacing.lg,
   },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
+    alignItems: "flex-end",
     paddingVertical: 4,
   },
+  headerEyebrow: {
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    fontSize: 12,
+    color: Colors.textMuted,
+    marginBottom: 1,
+  },
   headerTitle: {
-    fontSize: 24,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    letterSpacing: -0.3,
+    fontSize: 26,
+    fontWeight: "800",
+    color: Colors.textPrimary,
+    letterSpacing: -0.5,
   },
   headerRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: Spacing.sm,
+    paddingBottom: 2,
   },
   domainBadge: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    backgroundColor: Colors.emeraldSoft,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 12,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
     gap: 5,
     borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.25)",
+    borderColor: Colors.emeraldBorder,
   },
   domainBadgeText: {
     fontSize: 11,
     fontWeight: "600",
-    color: "#10B981",
+    color: Colors.emerald,
   },
   editHeaderButton: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.3)",
+    borderColor: Colors.border,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 12,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
   },
   editHeaderButtonText: {
     fontSize: 12,
-    fontWeight: "600",
-    color: "#38BDF8",
+    fontWeight: "700",
+    color: Colors.faculty,
   },
   pressedScale: {
     transform: [{ scale: 0.98 }],
-    opacity: 0.85,
+    opacity: 0.88,
+  },
+  pressedOpacity: {
+    opacity: 0.65,
+  },
+  disabledOpacity: {
+    opacity: 0.6,
   },
   successBanner: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    gap: Spacing.sm,
+    backgroundColor: Colors.emeraldSoft,
     borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.3)",
-    borderRadius: 12,
+    borderColor: Colors.emeraldBorder,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
   successBannerText: {
     fontSize: 13,
     fontWeight: "600",
-    color: "#10B981",
+    color: Colors.emerald,
   },
+
+  // HERO Digital ID Card
   identityCard: {
     backgroundColor: Colors.card,
     borderRadius: Radii.xl,
-    padding: 18,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: Colors.border,
+    overflow: "hidden",
     ...CardElevation,
   },
-  facultyIdentityCard: {
-    borderColor: Colors.goldBorder,
-  },
-  facultyCardHeader: {
+  cardAccentBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 14,
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: Colors.borderSubtle,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
-  facultyCardHeaderText: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: Colors.goldLight,
-    letterSpacing: 0.9,
-  },
-  facultyCategoryBadge: {
-    backgroundColor: Colors.goldSoft,
-    borderWidth: 1,
-    borderColor: Colors.goldBorder,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  facultyCategoryBadgeText: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: Colors.goldLight,
-  },
-  superAdminControlsBadge: {
+  cardAccentLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    backgroundColor: "rgba(244, 63, 94, 0.14)",
-    borderWidth: 1,
-    borderColor: "rgba(244, 63, 94, 0.35)",
+    gap: 7,
+  },
+  cardAccentDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  cardAccentTitle: {
+    fontSize: 10.5,
+    fontWeight: "800",
+    letterSpacing: 1.1,
+  },
+  cardAccentPill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
+    borderCurve: "continuous",
+    borderWidth: 1,
   },
-  superAdminControlsText: {
+  cardAccentPillDark: {
+    backgroundColor: "rgba(251, 247, 240, 0.14)",
+    borderColor: "rgba(251, 247, 240, 0.28)",
+  },
+  cardAccentPillAmber: {
+    backgroundColor: "rgba(59, 22, 10, 0.08)",
+    borderColor: "rgba(59, 22, 10, 0.20)",
+  },
+  cardAccentPillText: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    letterSpacing: 0.7,
+  },
+  dossierOuterPad: {
+    padding: 10,
+  },
+  dossierFrame: {
+    position: "relative",
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    paddingHorizontal: 15,
+    paddingTop: 16,
+    paddingBottom: 14,
+    overflow: "hidden",
+  },
+  cornerTopLeft: {
+    position: "absolute",
+    top: 6,
+    left: 6,
+    width: 11,
+    height: 11,
+    borderTopWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderColor: Colors.bracket,
+  },
+  cornerTopRight: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    width: 11,
+    height: 11,
+    borderTopWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderColor: Colors.bracket,
+  },
+  cornerBottomLeft: {
+    position: "absolute",
+    bottom: 6,
+    left: 6,
+    width: 11,
+    height: 11,
+    borderBottomWidth: 1.5,
+    borderLeftWidth: 1.5,
+    borderColor: Colors.bracket,
+  },
+  cornerBottomRight: {
+    position: "absolute",
+    bottom: 6,
+    right: 6,
+    width: 11,
+    height: 11,
+    borderBottomWidth: 1.5,
+    borderRightWidth: 1.5,
+    borderColor: Colors.bracket,
+  },
+  watermarkLayer: {
+    position: "absolute",
+    top: 8,
+    right: 12,
+    alignItems: "flex-end",
+    opacity: 0.45,
+  },
+  watermarkDevanagari: {
+    fontSize: 22,
+    fontWeight: "700",
+    color: Colors.watermark,
+    letterSpacing: 0.6,
+  },
+  watermarkLatin: {
+    fontFamily: SERIF_FONT,
     fontSize: 10,
     fontWeight: "700",
-    color: "#F43F5E",
+    letterSpacing: 2.6,
+    color: Colors.watermark,
+    marginTop: -2,
   },
   identityTopRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-    marginBottom: 18,
+    marginTop: 2,
   },
   avatarImage: {
     width: 68,
     height: 68,
     borderRadius: 34,
     borderWidth: 2,
-    borderColor: "#38BDF8",
+    borderColor: Colors.primary,
   },
   avatarFallback: {
     width: 68,
@@ -1163,37 +1595,45 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 2,
-    borderColor: "#38BDF8",
+    borderColor: Colors.primary,
   },
   avatarInitials: {
     fontSize: 22,
-    fontWeight: "700",
+    fontWeight: "800",
   },
   identityMeta: {
     flex: 1,
   },
   fullName: {
     fontSize: 19,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    letterSpacing: -0.2,
+    fontWeight: "800",
+    color: Colors.textPrimary,
+    letterSpacing: -0.3,
   },
   emailText: {
     fontSize: 12,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  mottoLine: {
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    fontSize: 11,
+    color: Colors.textMuted,
     marginTop: 2,
   },
   badgeRow: {
     flexDirection: "row",
     alignItems: "center",
     flexWrap: "wrap",
-    gap: 8,
+    gap: 6,
     marginTop: 8,
   },
   roleBadge: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
+    borderCurve: "continuous",
     borderWidth: 1,
   },
   roleBadgeText: {
@@ -1201,54 +1641,95 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     letterSpacing: 0.4,
   },
-  prnPill: {
-    backgroundColor: "#1E293B",
+  superAdminControlsBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: Colors.roseSoft,
+    borderWidth: 1,
+    borderColor: Colors.roseBorder,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
+    borderCurve: "continuous",
+  },
+  superAdminControlsText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: Colors.rose,
+  },
+  prnPill: {
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderCurve: "continuous",
   },
   prnPillText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#CBD5E1",
+    fontSize: 10.5,
+    fontWeight: "700",
+    color: Colors.textSecondary,
+    letterSpacing: 0.2,
+  },
+  dashRuleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginVertical: 15,
+    paddingHorizontal: 2,
+  },
+  dashSegment: {
+    flex: 1,
+    height: 1.5,
+    marginHorizontal: 3,
+    borderRadius: 1,
+    backgroundColor: Colors.dashAmber,
+    opacity: 0.55,
   },
   detailsSection: {
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    paddingTop: 16,
-    gap: 14,
+    gap: 13,
   },
   fullRowItem: {
     width: "100%",
   },
   twoColRow: {
     flexDirection: "row",
-    gap: 12,
+    gap: Spacing.md,
   },
   colItem: {
     flex: 1,
   },
   detailLabel: {
-    fontSize: 11,
-    color: "#64748B",
-    fontWeight: "500",
+    fontSize: 10,
+    color: Colors.textMuted,
+    fontWeight: "700",
+    letterSpacing: 0.8,
   },
   detailValue: {
     fontSize: 14,
     fontWeight: "600",
-    color: "#F1F5F9",
+    color: Colors.textPrimary,
     marginTop: 3,
     lineHeight: 19,
   },
   detailPlaceholder: {
-    color: "#64748B",
+    color: Colors.textMuted,
     fontWeight: "500",
+    fontStyle: "italic",
   },
   bioContainer: {
     borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    paddingTop: 14,
-    marginTop: 16,
+    borderTopColor: Colors.borderSubtle,
+    paddingTop: 12,
+    marginTop: 14,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+  },
+  bioContainerPressed: {
+    backgroundColor: Colors.cardHover,
+    opacity: 0.85,
   },
   bioHeaderRow: {
     flexDirection: "row",
@@ -1257,27 +1738,55 @@ const styles = StyleSheet.create({
   },
   bioText: {
     fontSize: 13,
-    color: "#CBD5E1",
+    color: Colors.textSecondary,
     lineHeight: 19,
     marginTop: 4,
   },
   bioEmptyText: {
     fontSize: 13,
-    color: "#64748B",
+    color: Colors.textMuted,
+    fontStyle: "italic",
     lineHeight: 19,
     marginTop: 4,
   },
+  dossierFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  dossierFooterMotto: {
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    fontSize: 11,
+    color: Colors.textMuted,
+  },
+  dossierFooterMeta: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    letterSpacing: 1.2,
+    color: Colors.textMuted,
+  },
+
+  // Settings / Preferences Card
   sectionCard: {
-    backgroundColor: "#111827",
-    borderRadius: 18,
+    backgroundColor: Colors.card,
+    borderRadius: Radii.xl,
+    borderCurve: "continuous",
     padding: 16,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
+    ...CardElevation,
   },
   sectionHeader: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    fontSize: 13,
+    fontWeight: "800",
+    color: Colors.textSecondary,
+    textTransform: "uppercase",
+    letterSpacing: 0.8,
     marginBottom: 14,
   },
   preferenceRow: {
@@ -1285,20 +1794,37 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
+  interactiveRow: {
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    marginHorizontal: -6,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+  },
+  interactiveRowPressed: {
+    backgroundColor: Colors.cardHover,
+  },
   preferenceLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 12,
+    gap: Spacing.md,
     flex: 1,
-    marginRight: 12,
+    marginRight: Spacing.md,
   },
   prefIconBox: {
     width: 36,
     height: 36,
-    borderRadius: 10,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
+  },
+  prefIconBoxAmber: {
+    backgroundColor: Colors.primarySoft,
+  },
+  prefIconBoxFaculty: {
+    backgroundColor: Colors.facultySoft,
   },
   prefIconBoxGreen: {
     backgroundColor: Colors.emeraldSoft,
@@ -1312,80 +1838,89 @@ const styles = StyleSheet.create({
   preferenceTitle: {
     fontSize: 14,
     fontWeight: "600",
-    color: "#F1F5F9",
+    color: Colors.textPrimary,
   },
   preferenceSubtitle: {
     fontSize: 12,
-    color: "#64748B",
+    color: Colors.textMuted,
     marginTop: 2,
+    lineHeight: 16,
   },
   divider: {
     height: 1,
-    backgroundColor: "#1E293B",
+    backgroundColor: Colors.borderSubtle,
     marginVertical: 14,
   },
   statusPillActive: {
-    backgroundColor: "rgba(16, 185, 129, 0.15)",
+    backgroundColor: Colors.emeraldSoft,
+    borderWidth: 1,
+    borderColor: Colors.emeraldBorder,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 8,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
   },
   statusPillTextActive: {
     fontSize: 11,
-    color: "#10B981",
-    fontWeight: "600",
+    color: Colors.emerald,
+    fontWeight: "700",
   },
   testPushButton: {
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
+    backgroundColor: Colors.primarySoft,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.35)",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    minWidth: 108,
+    borderColor: Colors.primaryBorder,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    minWidth: 112,
     alignItems: "center",
   },
   testPushButtonText: {
     fontSize: 11,
-    fontWeight: "600",
-    color: "#38BDF8",
+    fontWeight: "700",
+    color: Colors.primaryDeep,
   },
+
+  // Sign Out
   signOutSection: {
     marginTop: 4,
     alignItems: "center",
-    gap: 8,
+    gap: Spacing.sm,
   },
   signOutButton: {
     width: "100%",
     height: 48,
-    borderRadius: 14,
-    backgroundColor: "rgba(239, 68, 68, 0.1)",
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    backgroundColor: Colors.dangerSoft,
     borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.3)",
+    borderColor: Colors.dangerBorder,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
+    gap: Spacing.sm,
   },
   signOutButtonDisabled: {
     opacity: 0.6,
   },
   signOutText: {
     fontSize: 14,
-    fontWeight: "600",
-    color: "#EF4444",
+    fontWeight: "700",
+    color: Colors.danger,
   },
   signOutHint: {
-    fontSize: 11,
-    color: "#64748B",
+    fontSize: 11.5,
+    color: Colors.textMuted,
     textAlign: "center",
     lineHeight: 16,
     paddingHorizontal: 16,
   },
-  // Modal Styles
+
+  // Modal Styles (Warm Parchment Sheet)
   modalSafeArea: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.card,
   },
   modalFlex: {
     flex: 1,
@@ -1397,7 +1932,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.borderSubtle,
+    backgroundColor: Colors.bgElevated,
   },
   modalCancelBtn: {
     paddingVertical: 4,
@@ -1405,21 +1941,26 @@ const styles = StyleSheet.create({
   },
   modalCancelText: {
     fontSize: 15,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     fontWeight: "500",
   },
   modalTitle: {
     fontSize: 16,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   modalSaveBtn: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 10,
-    minWidth: 64,
+    backgroundColor: Colors.faculty,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    minWidth: 66,
     alignItems: "center",
+  },
+  modalSaveBtnPressed: {
+    backgroundColor: Colors.espressoPressed,
+    transform: [{ scale: 0.98 }],
   },
   modalSaveBtnDisabled: {
     opacity: 0.45,
@@ -1427,27 +1968,29 @@ const styles = StyleSheet.create({
   modalSaveText: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#0A0F1D",
+    color: Colors.inkOnDark,
   },
   modalScroll: {
     padding: 18,
     paddingBottom: 40,
     gap: 20,
+    backgroundColor: Colors.card,
   },
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    gap: Spacing.sm,
+    backgroundColor: Colors.dangerSoft,
     borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.35)",
-    borderRadius: 12,
+    borderColor: Colors.dangerBorder,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
   },
   errorText: {
     flex: 1,
     fontSize: 13,
-    color: "#FCA5A5",
+    color: Colors.danger,
   },
   fieldGroup: {
     gap: 10,
@@ -1459,96 +2002,100 @@ const styles = StyleSheet.create({
   },
   fieldLabel: {
     fontSize: 13,
-    fontWeight: "600",
-    color: "#CBD5E1",
+    fontWeight: "700",
+    color: Colors.textPrimary,
   },
   charCount: {
     fontSize: 11,
-    color: "#64748B",
+    color: Colors.textMuted,
   },
   lockedProgramBox: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 14,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
     paddingVertical: 13,
-    gap: 12,
-    opacity: 0.85,
+    gap: Spacing.md,
   },
   lockedProgramText: {
     flex: 1,
     fontSize: 14,
     fontWeight: "500",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   optionCardSelected: {
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
-    borderColor: "#38BDF8",
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primary,
   },
   optionTextSelected: {
-    color: "#38BDF8",
-    fontWeight: "600",
+    color: Colors.primaryDeep,
+    fontWeight: "700",
   },
   chipGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 8,
+    gap: Spacing.sm,
   },
   gridChip: {
     width: "48.5%",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingVertical: 12,
     alignItems: "center",
   },
   chipLabel: {
     fontSize: 13,
     fontWeight: "500",
-    color: "#CBD5E1",
+    color: Colors.textSecondary,
   },
   divisionRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: Spacing.sm,
   },
   divisionChip: {
     flex: 1,
-    backgroundColor: "#111827",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingVertical: 12,
     alignItems: "center",
   },
   awaitingBox: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "#111827",
+    gap: Spacing.sm,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
   },
   awaitingText: {
     flex: 1,
     fontSize: 12,
-    color: "#64748B",
+    color: Colors.textMuted,
   },
   input: {
-    backgroundColor: "#111827",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 14,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 14,
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   multilineInput: {
     minHeight: 88,

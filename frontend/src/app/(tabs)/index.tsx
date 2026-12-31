@@ -1,10 +1,174 @@
 import React from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleProp,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { Feather, Ionicons } from "@expo/vector-icons";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  Keyframe,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
-import { CardElevation, Colors, Radii, Typography } from "../../constants/theme";
+import {
+  CardElevation,
+  Colors,
+  DASH_COUNT,
+  Radii,
+  SERIF_FONT,
+  Typography,
+} from "../../constants/theme";
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const DASHES = Array.from({ length: DASH_COUNT });
+const CREAM_TINT = "#FBF0DC";
+const CREAM_PRESSED = "#F3E2C4";
+const BADGE_INK = "#8C4F0B";
+
+const fadeEnter = (duration = 220) =>
+  FadeIn.duration(duration)
+    .easing(EASE_OUT)
+    .reduceMotion(ReduceMotion.System);
+
+const riseEnter = (delay: number, duration = 300) =>
+  FadeInDown.delay(delay)
+    .duration(duration)
+    .easing(EASE_OUT)
+    .withInitialValues({
+      opacity: 0,
+      transform: [{ translateY: 10 }],
+    })
+    .reduceMotion(ReduceMotion.System);
+
+const heroEnter = new Keyframe({
+  0: {
+    opacity: 0,
+    transform: [{ translateY: 8 }, { scale: 0.96 }],
+  },
+  100: {
+    opacity: 1,
+    transform: [{ translateY: 0 }, { scale: 1 }],
+    easing: EASE_OUT,
+  },
+})
+  .delay(45)
+  .duration(300)
+  .reduceMotion(ReduceMotion.System);
+
+const triggerLightHaptic = () => {
+  if (Platform.OS !== "web") {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }
+};
+
+function ScalePressable({
+  children,
+  onPress,
+  style,
+  containerStyle,
+  pressedBg,
+  accessibilityLabel,
+}: {
+  children: React.ReactNode;
+  onPress: () => void;
+  style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
+  pressedBg?: string;
+  accessibilityLabel?: string;
+}) {
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.get() }],
+  }));
+
+  return (
+    <Animated.View style={[containerStyle, animatedStyle]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        onPressIn={() => {
+          scale.set(
+            withSpring(0.97, {
+              duration: 220,
+              dampingRatio: 0.85,
+              reduceMotion: ReduceMotion.System,
+            })
+          );
+        }}
+        onPressOut={() => {
+          scale.set(
+            withSpring(1, {
+              duration: 220,
+              dampingRatio: 0.85,
+              reduceMotion: ReduceMotion.System,
+            })
+          );
+        }}
+        onPress={onPress}
+        style={({ pressed }) => [
+          style,
+          pressed && pressedBg ? { backgroundColor: pressedBg } : null,
+        ]}
+      >
+        {children}
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function CornerBrackets({ color = Colors.bracket }: { color?: string }) {
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cornerBracket,
+          styles.cornerTL,
+          { borderColor: color },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cornerBracket,
+          styles.cornerTR,
+          { borderColor: color },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cornerBracket,
+          styles.cornerBL,
+          { borderColor: color },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.cornerBracket,
+          styles.cornerBR,
+          { borderColor: color },
+        ]}
+      />
+    </>
+  );
+}
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -12,6 +176,12 @@ export default function HomeScreen() {
 
   const isFaculty = user?.account_type === "faculty";
   const firstName = user?.full_name?.split(" ")[0] || "Member";
+  const roleAccent = isFaculty ? Colors.faculty : Colors.primary;
+  const roleAccentSoft = isFaculty ? Colors.facultySoft : CREAM_TINT;
+  const roleAccentBorder = isFaculty
+    ? Colors.facultyBorder
+    : Colors.primaryBorder;
+
   const subtitleText = isFaculty
     ? [
         user?.faculty_profile?.designation || "Faculty & Staff",
@@ -23,129 +193,200 @@ export default function HomeScreen() {
         .filter(Boolean)
         .join(" • ") || "DES Pune University";
 
+  const navigateWithHaptic = (route: "/(tabs)/messages" | "/(tabs)/profile") => {
+    triggerLightHaptic();
+    router.push(route);
+  };
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       {/* Top App Bar */}
-      <View style={styles.topBar}>
+      <Animated.View entering={fadeEnter(220)} style={styles.topBar}>
         <View style={styles.branding}>
           <View style={styles.brandIcon}>
-            <Ionicons name="school" size={18} color={Colors.primary} />
+            <Ionicons name="school" size={19} color={Colors.primaryBright} />
           </View>
-          <Text style={styles.brandTitle}>DESPU Connect</Text>
+          <View style={styles.brandTitleRow}>
+            <Text style={styles.brandTitle}>DESPU Connect</Text>
+            <View style={styles.brandDot} />
+          </View>
         </View>
-        <Pressable
-          style={({ pressed }) => [styles.idChip, pressed && styles.pressed]}
-          onPress={() => router.push("/(tabs)/profile")}
+        <ScalePressable
+          accessibilityLabel={isFaculty ? "Open Faculty ID" : "Open Campus ID"}
+          pressedBg={isFaculty ? Colors.espressoPressed : CREAM_PRESSED}
+          style={[
+            styles.idChip,
+            isFaculty ? styles.idChipFaculty : styles.idChipStudent,
+          ]}
+          onPress={() => navigateWithHaptic("/(tabs)/profile")}
         >
           <Ionicons
             name="id-card-outline"
             size={15}
-            color={isFaculty ? Colors.goldLight : Colors.primary}
+            color={isFaculty ? Colors.primaryBright : Colors.textPrimary}
           />
           <Text
             style={[
               styles.idChipText,
-              isFaculty && { color: Colors.goldLight },
+              {
+                color: isFaculty ? Colors.inkOnDark : Colors.textPrimary,
+              },
             ]}
           >
             {isFaculty ? "Faculty ID" : "Campus ID"}
           </Text>
-        </Pressable>
-      </View>
+        </ScalePressable>
+      </Animated.View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
         {/* Welcome Hero Card */}
-        <View style={styles.greetingCard}>
-          <Text style={styles.greetingOverline}>
-            {isFaculty ? "FACULTY & STAFF WORKSPACE" : "STUDENT WORKSPACE"}
-          </Text>
-          <Text style={styles.greetingText}>
-            Welcome back,{" "}
-            <Text style={styles.userNameHighlight}>{firstName}</Text>
-          </Text>
-          <Text style={styles.greetingSubtext}>{subtitleText}</Text>
-        </View>
-
-        {/* Quick Actions */}
-        <View style={styles.quickGrid}>
-          <Pressable
-            style={({ pressed }) => [
-              styles.quickTile,
-              pressed && styles.pressed,
-            ]}
-            onPress={() => router.push("/(tabs)/messages")}
-          >
+        <Animated.View entering={heroEnter} style={styles.greetingCard}>
+          <View
+            pointerEvents="none"
+            style={[styles.cornerBracket, styles.cornerTR]}
+          />
+          <View
+            pointerEvents="none"
+            style={[styles.cornerBracket, styles.cornerBL]}
+          />
+          <View style={styles.greetingMetaRow}>
             <View
               style={[
-                styles.quickIconBox,
+                styles.rolePill,
                 {
-                  backgroundColor: Colors.primarySoft,
-                  borderColor: Colors.primaryBorder,
+                  backgroundColor: roleAccentSoft,
+                  borderColor: roleAccentBorder,
                 },
               ]}
             >
-              <Ionicons name="chatbubbles" size={22} color={Colors.primary} />
+              <View
+                style={[
+                  styles.rolePillDot,
+                  {
+                    backgroundColor: isFaculty
+                      ? Colors.faculty
+                      : Colors.primaryBright,
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.greetingOverline,
+                  { color: isFaculty ? Colors.faculty : BADGE_INK },
+                ]}
+              >
+                {isFaculty ? "FACULTY & STAFF WORKSPACE" : "STUDENT WORKSPACE"}
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.greetingText}>
+            Welcome back,{" "}
+            <Text style={{ color: roleAccent }}>{firstName}</Text>
+          </Text>
+          <Text style={styles.greetingSubtext}>{subtitleText}</Text>
+          <View style={styles.dashRule} accessibilityElementsHidden>
+            {DASHES.map((_, index) => (
+              <View key={index} style={styles.dashSegment} />
+            ))}
+          </View>
+        </Animated.View>
+
+        {/* Quick Actions */}
+        <Animated.View entering={riseEnter(100, 300)} style={styles.quickGrid}>
+          <ScalePressable
+            accessibilityLabel="Open Messages"
+            containerStyle={styles.quickTileWrap}
+            style={styles.quickTile}
+            pressedBg={Colors.cardHover}
+            onPress={() => navigateWithHaptic("/(tabs)/messages")}
+          >
+            <View style={styles.quickTopRow}>
+              <View style={styles.quickIconBoxCream}>
+                <Ionicons
+                  name="chatbubbles-outline"
+                  size={22}
+                  color={Colors.textPrimary}
+                />
+              </View>
+              <Feather
+                name="arrow-up-right"
+                size={16}
+                color={Colors.textSecondary}
+              />
             </View>
             <Text style={styles.quickTitle}>Messages</Text>
             <Text style={styles.quickSubtitle}>
               Groups, broadcasts & E2EE DMs
             </Text>
-          </Pressable>
+          </ScalePressable>
 
-          <Pressable
-            style={({ pressed }) => [
-              styles.quickTile,
-              pressed && styles.pressed,
-            ]}
-            onPress={() => router.push("/(tabs)/profile")}
+          <ScalePressable
+            accessibilityLabel="Open Digital ID"
+            containerStyle={styles.quickTileWrap}
+            style={styles.quickTile}
+            pressedBg={Colors.cardHover}
+            onPress={() => navigateWithHaptic("/(tabs)/profile")}
           >
-            <View
-              style={[
-                styles.quickIconBox,
-                {
-                  backgroundColor: isFaculty
-                    ? Colors.goldSoft
-                    : Colors.emeraldSoft,
-                  borderColor: isFaculty
-                    ? Colors.goldBorder
-                    : Colors.emeraldBorder,
-                },
-              ]}
-            >
-              <Ionicons
-                name="shield-checkmark"
-                size={22}
-                color={isFaculty ? Colors.goldLight : Colors.emerald}
+            <View style={styles.quickTopRow}>
+              <View style={styles.quickIconBoxEspresso}>
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={22}
+                  color={Colors.primaryBright}
+                />
+              </View>
+              <Feather
+                name="arrow-up-right"
+                size={16}
+                color={Colors.textSecondary}
               />
             </View>
             <Text style={styles.quickTitle}>Digital ID</Text>
             <Text style={styles.quickSubtitle}>
-              {isFaculty ? "Credentials & DM controls" : "PRN & academic card"}
+              {isFaculty ? "Credentials & quiet mode" : "PRN & academic card"}
             </Text>
-          </Pressable>
-        </View>
+          </ScalePressable>
+        </Animated.View>
 
         {/* Upcoming Campus Feed Preview */}
-        <View style={styles.moduleCard}>
+        <Animated.View
+          entering={riseEnter(155, 320)}
+          style={styles.moduleCard}
+        >
+          <CornerBrackets />
           <View style={styles.moduleHeader}>
+            <View style={styles.haloOuter}>
+              <View style={styles.haloInner}>
+                <Ionicons
+                  name="newspaper-outline"
+                  size={22}
+                  color={Colors.textPrimary}
+                />
+              </View>
+            </View>
             <View style={styles.moduleBadge}>
               <Text style={styles.moduleBadgeText}>UPCOMING MODULE</Text>
             </View>
-            <Ionicons
-              name="newspaper-outline"
-              size={18}
-              color={Colors.primary}
-            />
           </View>
           <Text style={styles.moduleTitle}>Campus Activity Feed</Text>
           <Text style={styles.moduleSubtitle}>
             Department highlights, club events, research showcases, and
             campus-wide photo updates will appear here in the next release.
           </Text>
-        </View>
+          <View style={styles.moduleFooter}>
+            <Ionicons
+              name="sparkles-outline"
+              size={14}
+              color={Colors.textPrimary}
+            />
+            <Text style={styles.moduleFooterText}>
+              Curated daily across schools & student clubs
+            </Text>
+          </View>
+        </Animated.View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -155,10 +396,6 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: Colors.bg,
-  },
-  pressed: {
-    opacity: 0.85,
-    transform: [{ scale: 0.985 }],
   },
   topBar: {
     flexDirection: "row",
@@ -176,92 +413,193 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   brandIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: Colors.primarySoft,
-    borderWidth: 1,
-    borderColor: Colors.primaryBorder,
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    borderCurve: "continuous",
+    backgroundColor: Colors.faculty,
     alignItems: "center",
     justifyContent: "center",
   },
+  brandTitleRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 4,
+  },
   brandTitle: {
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 19,
+    fontWeight: "800",
     color: Colors.textPrimary,
-    letterSpacing: -0.3,
+    letterSpacing: -0.4,
+  },
+  brandDot: {
+    width: 5.5,
+    height: 5.5,
+    borderRadius: 1.5,
+    backgroundColor: Colors.primaryBright,
   },
   idChip: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: Colors.border,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
     borderRadius: Radii.pill,
+    borderCurve: "continuous",
+  },
+  idChipStudent: {
+    backgroundColor: CREAM_TINT,
+    borderColor: Colors.primaryBorder,
+  },
+  idChipFaculty: {
+    backgroundColor: Colors.faculty,
+    borderColor: Colors.faculty,
   },
   idChipText: {
     fontSize: 12,
-    fontWeight: "600",
-    color: Colors.primary,
+    fontWeight: "700",
   },
   scrollContent: {
     padding: 18,
     paddingBottom: 32,
-    gap: 16,
+    gap: 15,
+  },
+  cornerBracket: {
+    position: "absolute",
+    width: 11,
+    height: 11,
+    borderColor: Colors.bracket,
+  },
+  cornerTL: {
+    top: 10,
+    left: 10,
+    borderTopWidth: 1,
+    borderLeftWidth: 1,
+  },
+  cornerTR: {
+    top: 10,
+    right: 10,
+    borderTopWidth: 1,
+    borderRightWidth: 1,
+  },
+  cornerBL: {
+    bottom: 10,
+    left: 10,
+    borderBottomWidth: 1,
+    borderLeftWidth: 1,
+  },
+  cornerBR: {
+    bottom: 10,
+    right: 10,
+    borderBottomWidth: 1,
+    borderRightWidth: 1,
   },
   greetingCard: {
     backgroundColor: Colors.card,
     borderRadius: Radii.xl,
-    padding: 18,
+    borderCurve: "continuous",
+    padding: 20,
     borderWidth: 1,
     borderColor: Colors.border,
-    gap: 4,
+    gap: 6,
+    overflow: "hidden",
     ...CardElevation,
+  },
+  greetingMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 2,
+  },
+  rolePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
+  },
+  rolePillDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 1.5,
   },
   greetingOverline: {
     fontSize: 10,
     fontWeight: "700",
-    color: Colors.textMuted,
-    letterSpacing: 0.9,
+    letterSpacing: 0.85,
   },
   greetingText: {
     ...Typography.h1,
-    fontSize: 22,
+    fontSize: 23,
     color: Colors.textPrimary,
-  },
-  userNameHighlight: {
-    color: Colors.primary,
+    marginTop: 2,
   },
   greetingSubtext: {
-    ...Typography.caption,
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    fontSize: 13,
+    lineHeight: 19,
     color: Colors.textSecondary,
-    marginTop: 2,
+  },
+  dashRule: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 6,
+  },
+  dashSegment: {
+    width: 10,
+    height: 1.5,
+    borderRadius: 1,
+    backgroundColor: Colors.dashAmber,
+    opacity: 0.72,
   },
   quickGrid: {
     flexDirection: "row",
     gap: 12,
   },
+  quickTileWrap: {
+    flex: 1,
+  },
   quickTile: {
     flex: 1,
     backgroundColor: Colors.card,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
     padding: 16,
     borderWidth: 1,
     borderColor: Colors.border,
-    gap: 8,
+    gap: 7,
     ...CardElevation,
   },
-  quickIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: Radii.md,
+  quickTopRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    marginBottom: 4,
+  },
+  quickIconBoxCream: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    borderCurve: "continuous",
+    backgroundColor: CREAM_TINT,
     borderWidth: 1,
+    borderColor: Colors.primaryBorder,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 2,
+  },
+  quickIconBoxEspresso: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    borderCurve: "continuous",
+    backgroundColor: Colors.faculty,
+    alignItems: "center",
+    justifyContent: "center",
   },
   quickTitle: {
     fontSize: 15,
@@ -275,10 +613,12 @@ const styles = StyleSheet.create({
   moduleCard: {
     backgroundColor: Colors.card,
     borderRadius: Radii.xl,
-    padding: 18,
+    borderCurve: "continuous",
+    padding: 20,
     borderWidth: 1,
     borderColor: Colors.border,
-    gap: 8,
+    gap: 9,
+    overflow: "hidden",
     ...CardElevation,
   },
   moduleHeader: {
@@ -286,16 +626,39 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
+  haloOuter: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    borderCurve: "continuous",
+    backgroundColor: CREAM_TINT,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  haloInner: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    borderCurve: "continuous",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   moduleBadge: {
-    backgroundColor: Colors.primarySoft,
+    backgroundColor: CREAM_TINT,
     borderWidth: 1,
     borderColor: Colors.primaryBorder,
     paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 6,
+    paddingVertical: 4,
+    borderRadius: 7,
+    borderCurve: "continuous",
   },
   moduleBadgeText: {
-    color: Colors.primary,
+    color: BADGE_INK,
     fontSize: 10,
     fontWeight: "700",
     letterSpacing: 0.7,
@@ -309,6 +672,21 @@ const styles = StyleSheet.create({
   moduleSubtitle: {
     ...Typography.body,
     fontSize: 13,
+    color: Colors.textSecondary,
+  },
+  moduleFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingTop: 8,
+    marginTop: 2,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  moduleFooterText: {
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    fontSize: 12,
     color: Colors.textSecondary,
   },
 });

@@ -40,10 +40,10 @@ const patches = [
       'utils',
       'NdkConfiguratorUtils.kt'
     ),
-    marker: 'buildStagingDirectory',
-    pattern: /(val cmakeArgs = ext\.defaultConfig\.externalNativeBuild\.cmake\.arguments)(?:\r?\n\s*if \(System\.getProperty\("os\.name"\)\.lowercase\(\)\.contains\("win"\)\) \{[\s\S]*?-DCMAKE_OBJECT_PATH_MAX=\d+"\)\r?\n\s*\}\r?\n\s*\})?/,
+    marker: 'cmake.version = "3.31.6"',
+    pattern: /(val cmakeArgs = ext\.defaultConfig\.externalNativeBuild\.cmake\.arguments)(?:\r?\n\s*if \(System\.getProperty\("os\.name"\)\.lowercase\(\)\.contains\("win"\)\) \{[\s\S]*?\n\s*\})?/,
     replacement:
-      '$1\n        if (System.getProperty("os.name").lowercase().contains("win")) {\n          if (ext.externalNativeBuild.cmake.buildStagingDirectory == null) {\n            ext.externalNativeBuild.cmake.buildStagingDirectory = File("E:/cxx/a")\n          }\n        }',
+      '$1\n        if (System.getProperty("os.name").lowercase().contains("win")) {\n          if (ext.externalNativeBuild.cmake.buildStagingDirectory == null) {\n            ext.externalNativeBuild.cmake.buildStagingDirectory = File("E:/cxx/a")\n          }\n          if (ext.externalNativeBuild.cmake.version == null) {\n            ext.externalNativeBuild.cmake.version = "3.31.6"\n          }\n        }',
   },
 ];
 

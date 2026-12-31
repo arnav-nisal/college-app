@@ -19,6 +19,15 @@ import * as Haptics from "expo-haptics";
 import ReanimatedSwipeable, {
   type SwipeableMethods,
 } from "react-native-gesture-handler/ReanimatedSwipeable";
+import Animated, {
+  Easing,
+  FadeInDown,
+  FadeOutUp,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import ConversationInfoModal from "../../components/ConversationInfoModal";
 import { useAuth } from "../../context/AuthContext";
 import { CardElevation, Colors, Radii } from "../../constants/theme";
@@ -39,7 +48,6 @@ import {
   markCachedMessageDeleted,
   removeCachedConversation,
   updateCachedMessageReactions,
-  updatePeerDmStatusInCache,
   upsertConversations,
   upsertMessages,
 } from "../../services/chatDb";
@@ -52,6 +60,61 @@ import type {
 } from "../../types/chat";
 
 const QUICK_REACTIONS = ["👍", "❤️", "🙏", "😂", "😮"] as const;
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const ENTER_BANNER = FadeInDown.duration(180).reduceMotion(ReduceMotion.System);
+const EXIT_BANNER = FadeOutUp.duration(140).reduceMotion(ReduceMotion.System);
+
+const OUTGOING_META_COLOR = "rgba(251, 247, 240, 0.70)";
+const OUTGOING_TICK_MUTED = "rgba(251, 247, 240, 0.68)";
+const OUTGOING_QUOTE_BG = "rgba(251, 247, 240, 0.12)";
+const OUTGOING_QUOTE_TEXT = "rgba(251, 247, 240, 0.86)";
+const OUTGOING_DELETED_TEXT = "rgba(251, 247, 240, 0.72)";
+
+const SENDER_ACCENTS = [
+  Colors.faculty,
+  Colors.primaryDeep,
+  Colors.gold,
+  Colors.rose,
+  Colors.emerald,
+] as const;
+
+function getSenderColor(senderId: string): string {
+  let hash = 0;
+  for (let i = 0; i < senderId.length; i++) {
+    hash = (hash * 31 + senderId.charCodeAt(i)) >>> 0;
+  }
+  return SENDER_ACCENTS[hash % SENDER_ACCENTS.length];
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function triggerLightHaptic(): void {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }
+}
+
+function triggerMediumHaptic(): void {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(
+      () => {}
+    );
+  }
+}
+
+function triggerSuccessHaptic(): void {
+  if (Platform.OS !== "web") {
+    void Haptics.notificationAsync(
+      Haptics.NotificationFeedbackType.Success
+    ).catch(() => {});
+  }
+}
 
 function formatMsgTime(iso: string): string {
   const d = new Date(iso);
@@ -91,6 +154,7 @@ export type DeliveryStatus = "sending" | "sent" | "delivered" | "read";
 interface MessageBubbleProps {
   item: ChatMessage;
   isMine: boolean;
+  showSenderName: boolean;
   parentBody: string | null;
   parentIsMine: boolean;
   hasParent: boolean;
@@ -105,6 +169,7 @@ interface MessageBubbleProps {
 const MessageBubble = React.memo(function MessageBubble({
   item,
   isMine,
+  showSenderName,
   parentBody,
   parentIsMine,
   hasParent,
@@ -128,7 +193,7 @@ const MessageBubble = React.memo(function MessageBubble({
     () => (
       <View style={styles.swipeReplyAction}>
         <View style={styles.swipeReplyBadge}>
-          <Ionicons name="return-up-back" size={16} color="#38BDF8" />
+          <Ionicons name="return-up-back" size={16} color={Colors.primary} />
         </View>
       </View>
     ),
@@ -138,9 +203,7 @@ const MessageBubble = React.memo(function MessageBubble({
   const handleSwipeWillOpen = useCallback(
     (direction: "left" | "right") => {
       if (direction === "right") {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
-          () => {}
-        );
+        triggerLightHaptic();
         onSwipeReply(item);
       }
       swipeableRef.current?.close();
@@ -174,12 +237,44 @@ const MessageBubble = React.memo(function MessageBubble({
             isDeleted && styles.bubbleDeleted,
           ]}
         >
+          {showSenderName && item.sender_name && (
+            <Text
+              style={[
+                styles.senderName,
+                { color: getSenderColor(item.sender_id) },
+              ]}
+              numberOfLines={1}
+            >
+              {item.sender_name}
+            </Text>
+          )}
+
           {!isDeleted && hasParent && (
-            <View style={styles.replyQuote}>
-              <Text style={styles.replyQuoteLabel}>
+            <View
+              style={[
+                styles.replyQuote,
+                isMine ? styles.replyQuoteMine : styles.replyQuoteOther,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.replyQuoteLabel,
+                  isMine
+                    ? styles.replyQuoteLabelMine
+                    : styles.replyQuoteLabelOther,
+                ]}
+              >
                 {parentIsMine ? "You" : "Reply"}
               </Text>
-              <Text style={styles.replyQuoteText} numberOfLines={1}>
+              <Text
+                style={[
+                  styles.replyQuoteText,
+                  isMine
+                    ? styles.replyQuoteTextMine
+                    : styles.replyQuoteTextOther,
+                ]}
+                numberOfLines={1}
+              >
                 {parentBody || "Message"}
               </Text>
             </View>
@@ -189,7 +284,10 @@ const MessageBubble = React.memo(function MessageBubble({
             style={[
               styles.bubbleText,
               isMine && styles.bubbleTextMine,
-              isDeleted && styles.deletedMessageText,
+              isDeleted &&
+                (isMine
+                  ? styles.deletedMessageTextMine
+                  : styles.deletedMessageText),
             ]}
           >
             {displayText}
@@ -209,7 +307,11 @@ const MessageBubble = React.memo(function MessageBubble({
                       : "checkmark-done"
                 }
                 size={13}
-                color={deliveryStatus === "read" ? "#38BDF8" : "#94A3B8"}
+                color={
+                  deliveryStatus === "read"
+                    ? Colors.primaryBright
+                    : OUTGOING_TICK_MUTED
+                }
               />
             )}
           </View>
@@ -295,7 +397,6 @@ export default function ChatThreadScreen() {
     peer_name?: string;
     peer_role?: string;
     peer_account_type?: string;
-    peer_dm_enabled?: string;
     peer_is_online?: string;
     peer_last_read_at?: string;
   }>();
@@ -319,9 +420,6 @@ export default function ChatThreadScreen() {
         : params.peer_role && params.peer_role !== "student"
           ? "faculty"
           : null
-  );
-  const [peerDmEnabled, setPeerDmEnabled] = useState<boolean>(
-    params.peer_dm_enabled !== "0"
   );
   const [peerIsOnline, setPeerIsOnline] = useState<boolean>(
     params.peer_is_online === "1"
@@ -354,6 +452,11 @@ export default function ChatThreadScreen() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoRefreshTick, setInfoRefreshTick] = useState(0);
 
+  const sendScale = useSharedValue(1);
+  const sendAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: sendScale.value }],
+  }));
+
   const isFacultyOrAdmin =
     user?.role === "staff" ||
     user?.role === "head" ||
@@ -366,13 +469,7 @@ export default function ChatThreadScreen() {
     myRole !== "admin" &&
     !isFacultyOrAdmin;
 
-  const isStudentDmDisabled =
-    user?.account_type === "student" &&
-    convType === "dm" &&
-    peerAccountType === "faculty" &&
-    peerDmEnabled === false;
-
-  // Hydrate conversation metadata from SQLite cache & sync peer DM state if needed
+  // Hydrate conversation metadata from SQLite cache & sync peer state if needed
   useEffect(() => {
     if (!conversationId) return;
     let active = true;
@@ -399,11 +496,6 @@ export default function ChatThreadScreen() {
           setPeerAccountType(
             match.peer.role !== "student" ? "faculty" : "student"
           );
-        }
-        if (match.peer_dm_enabled !== undefined) {
-          setPeerDmEnabled(match.peer_dm_enabled);
-        } else if (match.peer?.dm_enabled !== undefined) {
-          setPeerDmEnabled(match.peer.dm_enabled);
         }
         if (match.peer_is_online !== undefined) {
           setPeerIsOnline(Boolean(match.peer_is_online));
@@ -445,11 +537,6 @@ export default function ChatThreadScreen() {
                 liveMatch.peer.role !== "student" ? "faculty" : "student"
               );
             }
-            if (liveMatch.peer_dm_enabled !== undefined) {
-              setPeerDmEnabled(liveMatch.peer_dm_enabled);
-            } else if (liveMatch.peer?.dm_enabled !== undefined) {
-              setPeerDmEnabled(liveMatch.peer.dm_enabled);
-            }
             if (liveMatch.peer_is_online !== undefined) {
               setPeerIsOnline(Boolean(liveMatch.peer_is_online));
             }
@@ -475,9 +562,6 @@ export default function ChatThreadScreen() {
           if (live) {
             if (live.peer_account_type) {
               setPeerAccountType(live.peer_account_type);
-            }
-            if (live.peer_dm_enabled !== undefined) {
-              setPeerDmEnabled(live.peer_dm_enabled);
             }
             if (live.peer_is_online !== undefined) {
               setPeerIsOnline(Boolean(live.peer_is_online));
@@ -571,9 +655,6 @@ export default function ChatThreadScreen() {
               if (live.peer_account_type) {
                 setPeerAccountType(live.peer_account_type);
               }
-              if (live.peer_dm_enabled !== undefined) {
-                setPeerDmEnabled(live.peer_dm_enabled);
-              }
               if (live.peer_is_online !== undefined) {
                 setPeerIsOnline(Boolean(live.peer_is_online));
               }
@@ -589,20 +670,6 @@ export default function ChatThreadScreen() {
     });
 
     const unsubGlobal = chatSocket.subscribe((event) => {
-      if (event.type === "user_dm_status") {
-        if (
-          event.conversation_id === conversationId ||
-          (peerId && event.user_id === peerId)
-        ) {
-          setPeerAccountType("faculty");
-          setPeerDmEnabled(event.dm_enabled);
-          if (!event.dm_enabled) {
-            setReplyTo(null);
-          }
-        }
-        return;
-      }
-
       if (event.type === "presence_update") {
         if (
           event.conversation_id === conversationId ||
@@ -623,15 +690,6 @@ export default function ChatThreadScreen() {
     });
 
     const unsub = chatSocket.subscribeConversation(conversationId, (event) => {
-      if (event.type === "user_dm_status") {
-        setPeerAccountType("faculty");
-        setPeerDmEnabled(event.dm_enabled);
-        if (!event.dm_enabled) {
-          setReplyTo(null);
-        }
-        return;
-      }
-
       if (event.type === "presence_update") {
         setPeerIsOnline(event.is_online);
         return;
@@ -778,6 +836,7 @@ export default function ChatThreadScreen() {
     const trimmed = draft.trim();
     if (!trimmed || sending || !user || !conversationId) return;
 
+    triggerLightHaptic();
     setErrorBanner(null);
     setSending(true);
 
@@ -792,20 +851,6 @@ export default function ChatThreadScreen() {
       setDraft("");
       setReplyTo(null);
     } catch (err) {
-      if (
-        err instanceof ApiError &&
-        err.status === 403 &&
-        convType === "dm" &&
-        user?.account_type === "student"
-      ) {
-        setPeerAccountType("faculty");
-        setPeerDmEnabled(false);
-        setReplyTo(null);
-        if (peerId) {
-          void updatePeerDmStatusInCache(peerId, false);
-        }
-        return;
-      }
       if (err instanceof ApiError) {
         setErrorBanner(err.message);
       } else if (err instanceof Error) {
@@ -843,9 +888,7 @@ export default function ChatThreadScreen() {
 
   const handleToggleReaction = useCallback(
     (messageId: string, emoji: string) => {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
-        () => {}
-      );
+      triggerLightHaptic();
       void (async () => {
         try {
           const res = await toggleMessageReaction(messageId, emoji);
@@ -868,13 +911,12 @@ export default function ChatThreadScreen() {
   const handleCopyMessage = useCallback(async (msg: ChatMessage) => {
     if (!msg.plaintext) return;
     await Clipboard.setStringAsync(msg.plaintext);
-    void Haptics.notificationAsync(
-      Haptics.NotificationFeedbackType.Success
-    ).catch(() => {});
+    triggerSuccessHaptic();
     setStatusBanner("Copied to clipboard");
   }, []);
 
   const handleLongPressMessage = useCallback((msg: ChatMessage) => {
+    triggerMediumHaptic();
     setActionMsg(msg);
   }, []);
 
@@ -901,6 +943,7 @@ export default function ChatThreadScreen() {
 
   const handleDeleteMessage = async (scope: "me" | "everyone") => {
     if (!actionMsg || !user || deletingAction) return;
+    triggerMediumHaptic();
     const target = actionMsg;
     setDeletingAction(true);
     setErrorBanner(null);
@@ -982,12 +1025,18 @@ export default function ChatThreadScreen() {
         <MessageBubble
           item={item}
           isMine={isMine}
+          showSenderName={
+            convType !== "dm" &&
+            !isMine &&
+            !isDeleted &&
+            Boolean(item.sender_name)
+          }
           hasParent={Boolean(parentMsg || item.reply_to)}
           parentIsMine={
             (parentMsg?.sender_id ?? item.reply_to?.sender_id) === user?.id
           }
           parentBody={resolvedParentBody}
-          swipeEnabled={!isBroadcastReadOnly && !isStudentDmDisabled}
+          swipeEnabled={!isBroadcastReadOnly}
           deliveryStatus={deliveryStatus}
           dateLabel={dayHeaderMap.get(item.id) ?? null}
           onLongPress={handleLongPressMessage}
@@ -1003,96 +1052,161 @@ export default function ChatThreadScreen() {
       messagesById,
       dayHeaderMap,
       isBroadcastReadOnly,
-      isStudentDmDisabled,
       handleLongPressMessage,
       handleSwipeToReply,
       handleToggleReaction,
     ]
   );
 
+  const avatarToneStyle =
+    convType === "broadcast"
+      ? styles.headerAvatarBroadcast
+      : convType === "group" || peerAccountType === "faculty"
+        ? styles.headerAvatarFaculty
+        : styles.headerAvatarStudent;
+
+  const canSend = draft.trim().length > 0 && !sending;
+
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Thread Header */}
       <View style={styles.header}>
         <Pressable
-          style={styles.backButton}
+          style={({ pressed }) => [
+            styles.backButton,
+            pressed && styles.iconButtonPressed,
+          ]}
           onPress={() => router.back()}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={20} color="#F8FAFC" />
+          <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
         </Pressable>
 
         <Pressable
           style={styles.headerCenter}
           onPress={() => setInfoOpen(true)}
         >
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {title}
-          </Text>
-          <View style={styles.headerSubRow}>
-            {typingName ? (
-              <Text style={[styles.headerSubtitle, styles.headerSubtitleTyping]}>
-                {convType === "dm" ? "Typing..." : `${typingName} is typing...`}
-              </Text>
-            ) : convType === "dm" && peerIsOnline ? (
-              <>
-                <View style={styles.headerOnlineDot} />
-                <Text style={[styles.headerSubtitle, styles.headerSubtitleOnline]}>
-                  Online
+          <View style={styles.headerAvatarWrap}>
+            <View style={[styles.headerAvatar, avatarToneStyle]}>
+              {convType === "broadcast" ? (
+                <Ionicons name="megaphone" size={16} color={Colors.gold} />
+              ) : convType === "group" ? (
+                <Ionicons name="people" size={16} color={Colors.faculty} />
+              ) : (
+                <Text
+                  style={[
+                    styles.headerAvatarText,
+                    peerAccountType === "faculty"
+                      ? styles.headerAvatarTextFaculty
+                      : styles.headerAvatarTextStudent,
+                  ]}
+                >
+                  {getInitials(title)}
                 </Text>
-              </>
-            ) : (
-              <>
-                {convType === "dm" && (
-                  <Ionicons name="shield-checkmark" size={12} color="#10B981" />
-                )}
-                {isMuted && (
-                  <Ionicons
-                    name="notifications-off"
-                    size={12}
-                    color={Colors.gold}
-                  />
-                )}
-                <Text style={styles.headerSubtitle}>
-                  {convType === "dm"
-                    ? "Direct Message"
-                    : convType === "broadcast"
-                      ? "Broadcast Channel • Tap for info"
-                      : "Group Chat • Tap for info"}
-                </Text>
-              </>
+              )}
+            </View>
+            {convType === "dm" && peerIsOnline && (
+              <View style={styles.headerAvatarOnlineDot} />
             )}
+          </View>
+
+          <View style={styles.headerTextCol}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {title}
+            </Text>
+            <View style={styles.headerSubRow}>
+              {typingName ? (
+                <Text
+                  style={[styles.headerSubtitle, styles.headerSubtitleTyping]}
+                  numberOfLines={1}
+                >
+                  {convType === "dm"
+                    ? "Typing..."
+                    : `${typingName} is typing...`}
+                </Text>
+              ) : convType === "dm" && peerIsOnline ? (
+                <>
+                  <View style={styles.headerOnlineDot} />
+                  <Text
+                    style={[styles.headerSubtitle, styles.headerSubtitleOnline]}
+                  >
+                    Online
+                  </Text>
+                </>
+              ) : (
+                <>
+                  {convType === "dm" && (
+                    <Ionicons
+                      name="shield-checkmark"
+                      size={12}
+                      color={Colors.emerald}
+                    />
+                  )}
+                  {isMuted && (
+                    <Ionicons
+                      name="notifications-off"
+                      size={12}
+                      color={Colors.gold}
+                    />
+                  )}
+                  <Text style={styles.headerSubtitle} numberOfLines={1}>
+                    {convType === "dm"
+                      ? peerAccountType === "faculty"
+                        ? "Faculty • Direct Message"
+                        : "Direct Message"
+                      : convType === "broadcast"
+                        ? "Broadcast Channel • Tap for info"
+                        : "Group Chat • Tap for info"}
+                  </Text>
+                </>
+              )}
+            </View>
           </View>
         </Pressable>
 
         <Pressable
-          style={styles.backButton}
+          style={({ pressed }) => [
+            styles.backButton,
+            pressed && styles.iconButtonPressed,
+          ]}
           onPress={() => setInfoOpen(true)}
           hitSlop={8}
         >
           <Ionicons
             name="information-circle-outline"
             size={20}
-            color="#F8FAFC"
+            color={Colors.textPrimary}
           />
         </Pressable>
       </View>
 
       {errorBanner && (
-        <View style={styles.errorBanner}>
-          <Ionicons name="alert-circle" size={16} color="#EF4444" />
-          <Text style={styles.errorBannerText}>{errorBanner}</Text>
+        <Animated.View
+          entering={ENTER_BANNER}
+          exiting={EXIT_BANNER}
+          style={styles.errorBanner}
+        >
+          <Ionicons name="alert-circle" size={16} color={Colors.danger} />
+          <Text style={styles.errorBannerText} selectable>
+            {errorBanner}
+          </Text>
           <Pressable onPress={() => setErrorBanner(null)} hitSlop={8}>
-            <Ionicons name="close" size={16} color="#94A3B8" />
+            <Ionicons name="close" size={16} color={Colors.textMuted} />
           </Pressable>
-        </View>
+        </Animated.View>
       )}
 
       {statusBanner && (
-        <View style={styles.statusBanner}>
-          <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-          <Text style={styles.statusBannerText}>{statusBanner}</Text>
-        </View>
+        <Animated.View
+          entering={ENTER_BANNER}
+          exiting={EXIT_BANNER}
+          style={styles.statusBanner}
+        >
+          <Ionicons name="checkmark-circle" size={16} color={Colors.emerald} />
+          <Text style={styles.statusBannerText} selectable>
+            {statusBanner}
+          </Text>
+        </Animated.View>
       )}
 
       <KeyboardAvoidingView
@@ -1101,7 +1215,7 @@ export default function ChatThreadScreen() {
       >
         {loadingInitial && messages.length === 0 ? (
           <View style={styles.centeredBox}>
-            <ActivityIndicator size="small" color="#38BDF8" />
+            <ActivityIndicator size="small" color={Colors.primary} />
             <Text style={styles.loadingText}>Loading conversation...</Text>
           </View>
         ) : (
@@ -1110,6 +1224,7 @@ export default function ChatThreadScreen() {
             keyExtractor={msgKeyExtractor}
             renderItem={renderMessageItem}
             inverted
+            keyboardShouldPersistTaps="handled"
             removeClippedSubviews={Platform.OS !== "web"}
             maxToRenderPerBatch={15}
             windowSize={7}
@@ -1121,18 +1236,24 @@ export default function ChatThreadScreen() {
               loadingOlder ? (
                 <ActivityIndicator
                   size="small"
-                  color="#38BDF8"
+                  color={Colors.primary}
                   style={{ marginVertical: 12 }}
                 />
               ) : undefined
             }
             ListEmptyComponent={
               <View style={styles.emptyThread}>
-                <Ionicons
-                  name={convType === "dm" ? "lock-closed-outline" : "chatbubbles-outline"}
-                  size={30}
-                  color="#64748B"
-                />
+                <View style={styles.emptyIconWell}>
+                  <Ionicons
+                    name={
+                      convType === "dm"
+                        ? "lock-closed-outline"
+                        : "chatbubbles-outline"
+                    }
+                    size={26}
+                    color={Colors.textMuted}
+                  />
+                </View>
                 <Text style={styles.emptyThreadText}>
                   No messages yet. Start the conversation!
                 </Text>
@@ -1142,39 +1263,45 @@ export default function ChatThreadScreen() {
         )}
 
         {typingName && (
-          <View style={styles.typingBar}>
+          <Animated.View
+            entering={ENTER_BANNER}
+            exiting={EXIT_BANNER}
+            style={styles.typingBar}
+          >
             <Text style={styles.typingText}>{typingName} is typing...</Text>
-          </View>
+          </Animated.View>
         )}
 
-        {replyTo && !isStudentDmDisabled && (
-          <View style={styles.replyPreviewBar}>
+        {replyTo && (
+          <Animated.View
+            entering={ENTER_BANNER}
+            exiting={EXIT_BANNER}
+            style={styles.replyPreviewBar}
+          >
             <View style={styles.replyPreviewContent}>
               <Text style={styles.replyPreviewTitle}>
-                Replying to {replyTo.sender_id === user?.id ? "yourself" : "message"}
+                Replying to{" "}
+                {replyTo.sender_id === user?.id ? "yourself" : "message"}
               </Text>
               <Text style={styles.replyPreviewBody} numberOfLines={1}>
                 {replyTo.plaintext || "Message"}
               </Text>
             </View>
             <Pressable onPress={() => setReplyTo(null)} hitSlop={8}>
-              <Ionicons name="close-circle" size={18} color="#94A3B8" />
+              <Ionicons
+                name="close-circle"
+                size={20}
+                color={Colors.textMuted}
+              />
             </Pressable>
-          </View>
+          </Animated.View>
         )}
 
         {isBroadcastReadOnly ? (
           <View style={styles.readOnlyBar}>
-            <Ionicons name="megaphone-outline" size={16} color="#F59E0B" />
+            <Ionicons name="megaphone-outline" size={16} color={Colors.gold} />
             <Text style={styles.readOnlyText}>
               Only faculty & admins can post in this broadcast
-            </Text>
-          </View>
-        ) : isStudentDmDisabled ? (
-          <View style={styles.dmLockedBar}>
-            <Ionicons name="lock-closed-outline" size={16} color={Colors.textSecondary} />
-            <Text style={styles.dmLockedText}>
-              This faculty member has disabled student DMs at this time.
             </Text>
           </View>
         ) : (
@@ -1183,27 +1310,54 @@ export default function ChatThreadScreen() {
               ref={composerInputRef}
               style={styles.composerInput}
               placeholder="Write a message..."
-              placeholderTextColor="#64748B"
+              placeholderTextColor={Colors.textMuted}
               value={draft}
               onChangeText={handleDraftChange}
               multiline
               maxLength={4000}
             />
-            <Pressable
-              style={({ pressed }) => [
-                styles.sendButton,
-                (!draft.trim() || sending) && styles.sendButtonDisabled,
-                pressed && styles.pressed,
-              ]}
-              onPress={handleSend}
-              disabled={!draft.trim() || sending}
-            >
-              {sending ? (
-                <ActivityIndicator size="small" color="#0A0F1D" />
-              ) : (
-                <Ionicons name="send" size={18} color="#0A0F1D" />
-              )}
-            </Pressable>
+            <Animated.View style={sendAnimatedStyle}>
+              <Pressable
+                style={[
+                  styles.sendButton,
+                  !canSend && styles.sendButtonDisabled,
+                ]}
+                onPress={handleSend}
+                onPressIn={() => {
+                  if (!canSend) return;
+                  sendScale.set(
+                    withTiming(0.94, {
+                      duration: 100,
+                      easing: EASE_OUT,
+                      reduceMotion: ReduceMotion.System,
+                    })
+                  );
+                }}
+                onPressOut={() => {
+                  sendScale.set(
+                    withTiming(1, {
+                      duration: 140,
+                      easing: EASE_OUT,
+                      reduceMotion: ReduceMotion.System,
+                    })
+                  );
+                }}
+                disabled={!canSend}
+              >
+                {sending ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={Colors.primaryBright}
+                  />
+                ) : (
+                  <Ionicons
+                    name="send"
+                    size={17}
+                    color={canSend ? Colors.primaryBright : Colors.textMuted}
+                  />
+                )}
+              </Pressable>
+            </Animated.View>
           </View>
         )}
       </KeyboardAvoidingView>
@@ -1259,24 +1413,34 @@ export default function ChatThreadScreen() {
               actionMsg.plaintext && (
               <>
                 <Pressable
-                  style={styles.sheetAction}
+                  style={({ pressed }) => [
+                    styles.sheetAction,
+                    pressed && styles.sheetActionPressed,
+                  ]}
                   onPress={() => {
                     const target = actionMsg;
                     setActionMsg(null);
                     void handleCopyMessage(target);
                   }}
                 >
-                  <Ionicons name="copy-outline" size={19} color="#38BDF8" />
+                  <Ionicons
+                    name="copy-outline"
+                    size={19}
+                    color={Colors.faculty}
+                  />
                   <Text style={styles.sheetActionText}>Copy Text</Text>
                 </Pressable>
                 <View style={styles.sheetDivider} />
               </>
             )}
 
-            {!isBroadcastReadOnly && !isStudentDmDisabled && (
+            {!isBroadcastReadOnly && (
               <>
                 <Pressable
-                  style={styles.sheetAction}
+                  style={({ pressed }) => [
+                    styles.sheetAction,
+                    pressed && styles.sheetActionPressed,
+                  ]}
                   onPress={() => {
                     if (actionMsg) {
                       handleSwipeToReply(actionMsg);
@@ -1284,7 +1448,11 @@ export default function ChatThreadScreen() {
                     setActionMsg(null);
                   }}
                 >
-                  <Ionicons name="return-up-back" size={19} color="#38BDF8" />
+                  <Ionicons
+                    name="return-up-back"
+                    size={19}
+                    color={Colors.primary}
+                  />
                   <Text style={styles.sheetActionText}>Reply</Text>
                 </Pressable>
                 <View style={styles.sheetDivider} />
@@ -1292,12 +1460,15 @@ export default function ChatThreadScreen() {
             )}
 
             <Pressable
-              style={styles.sheetAction}
+              style={({ pressed }) => [
+                styles.sheetAction,
+                pressed && styles.sheetActionPressed,
+              ]}
               disabled={deletingAction}
               onPress={() => void handleDeleteMessage("me")}
             >
-              <Ionicons name="trash-outline" size={19} color="#F59E0B" />
-              <Text style={[styles.sheetActionText, { color: "#F59E0B" }]}>
+              <Ionicons name="trash-outline" size={19} color={Colors.gold} />
+              <Text style={[styles.sheetActionText, { color: Colors.gold }]}>
                 Delete for me
               </Text>
             </Pressable>
@@ -1306,12 +1477,21 @@ export default function ChatThreadScreen() {
               <>
                 <View style={styles.sheetDivider} />
                 <Pressable
-                  style={styles.sheetAction}
+                  style={({ pressed }) => [
+                    styles.sheetAction,
+                    pressed && styles.sheetActionPressed,
+                  ]}
                   disabled={deletingAction}
                   onPress={() => void handleDeleteMessage("everyone")}
                 >
-                  <Ionicons name="trash-bin-outline" size={19} color="#EF4444" />
-                  <Text style={[styles.sheetActionText, { color: "#EF4444" }]}>
+                  <Ionicons
+                    name="trash-bin-outline"
+                    size={19}
+                    color={Colors.danger}
+                  />
+                  <Text
+                    style={[styles.sheetActionText, { color: Colors.danger }]}
+                  >
                     Delete for everyone
                   </Text>
                 </Pressable>
@@ -1352,8 +1532,8 @@ const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
   },
-  pressed: {
-    opacity: 0.82,
+  iconButtonPressed: {
+    backgroundColor: Colors.cardHover,
   },
   header: {
     flexDirection: "row",
@@ -1361,6 +1541,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 10,
+    gap: 10,
     backgroundColor: Colors.bgElevated,
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
@@ -1377,60 +1558,112 @@ const styles = StyleSheet.create({
   },
   headerCenter: {
     flex: 1,
+    flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 10,
+    gap: 10,
+  },
+  headerAvatarWrap: {
+    position: "relative",
+  },
+  headerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerAvatarStudent: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+  },
+  headerAvatarFaculty: {
+    backgroundColor: Colors.facultySoft,
+    borderColor: Colors.facultyBorder,
+  },
+  headerAvatarBroadcast: {
+    backgroundColor: Colors.goldSoft,
+    borderColor: Colors.goldBorder,
+  },
+  headerAvatarText: {
+    fontSize: 13,
+    fontWeight: "700",
+    letterSpacing: 0.3,
+  },
+  headerAvatarTextStudent: {
+    color: Colors.primaryDeep,
+  },
+  headerAvatarTextFaculty: {
+    color: Colors.faculty,
+  },
+  headerAvatarOnlineDot: {
+    position: "absolute",
+    right: -1,
+    bottom: -1,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: Colors.emerald,
+    borderWidth: 2,
+    borderColor: Colors.bgElevated,
+  },
+  headerTextCol: {
+    flex: 1,
   },
   headerTitle: {
     fontSize: 16,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   headerSubRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    marginTop: 2,
+    marginTop: 1,
   },
   headerSubtitle: {
     fontSize: 11,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
     fontWeight: "500",
+    flexShrink: 1,
   },
   headerOnlineDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: "#10B981",
+    backgroundColor: Colors.emerald,
   },
   headerSubtitleOnline: {
-    color: "#10B981",
+    color: Colors.emerald,
     fontWeight: "600",
   },
   headerSubtitleTyping: {
-    color: "#38BDF8",
+    color: Colors.primary,
+    fontWeight: "600",
   },
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    backgroundColor: Colors.dangerSoft,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(239, 68, 68, 0.3)",
+    borderBottomColor: Colors.dangerBorder,
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
   errorBannerText: {
     flex: 1,
     fontSize: 12,
-    color: "#FCA5A5",
+    fontWeight: "500",
+    color: Colors.dangerLight,
   },
   statusBanner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    backgroundColor: Colors.emeraldSoft,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(16, 185, 129, 0.3)",
+    borderBottomColor: Colors.emeraldBorder,
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
@@ -1438,7 +1671,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12,
     fontWeight: "600",
-    color: "#10B981",
+    color: Colors.emerald,
   },
   centeredBox: {
     flex: 1,
@@ -1448,7 +1681,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 13,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   listContent: {
     paddingHorizontal: 14,
@@ -1459,12 +1692,22 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 60,
-    gap: 10,
+    gap: 12,
     transform: [{ scaleY: -1 }],
+  },
+  emptyIconWell: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
   },
   emptyThreadText: {
     fontSize: 13,
-    color: "#64748B",
+    color: Colors.textSecondary,
     textAlign: "center",
   },
   bubbleRow: {
@@ -1492,6 +1735,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     paddingVertical: 9,
   },
+  senderName: {
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 3,
+  },
   dateDividerWrap: {
     flexDirection: "row",
     alignItems: "center",
@@ -1504,7 +1752,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.borderSubtle,
   },
   dateDividerPill: {
-    backgroundColor: Colors.bgElevated,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.pill,
@@ -1514,7 +1762,7 @@ const styles = StyleSheet.create({
   dateDividerText: {
     fontSize: 11,
     fontWeight: "600",
-    color: Colors.textMuted,
+    color: Colors.textSecondary,
   },
   reactionsRow: {
     flexDirection: "row",
@@ -1551,7 +1799,7 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
   },
   reactionCountActive: {
-    color: Colors.primary,
+    color: Colors.primaryDeep,
   },
   reactionBarRow: {
     flexDirection: "row",
@@ -1573,15 +1821,13 @@ const styles = StyleSheet.create({
   },
   reactionBarBtnActive: {
     backgroundColor: Colors.primarySoft,
-    borderColor: Colors.primary,
+    borderColor: Colors.primaryBorder,
   },
   reactionBarEmoji: {
     fontSize: 22,
   },
   bubbleMine: {
-    backgroundColor: "#1E293B",
-    borderWidth: 1,
-    borderColor: "#334155",
+    backgroundColor: Colors.faculty,
     borderBottomRightRadius: 4,
     ...CardElevation,
   },
@@ -1593,31 +1839,45 @@ const styles = StyleSheet.create({
   },
   replyQuote: {
     borderLeftWidth: 2,
-    borderLeftColor: "#38BDF8",
-    paddingLeft: 8,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
     marginBottom: 6,
-    opacity: 0.9,
+  },
+  replyQuoteMine: {
+    backgroundColor: OUTGOING_QUOTE_BG,
+    borderLeftColor: Colors.primaryBright,
+  },
+  replyQuoteOther: {
+    backgroundColor: Colors.cardMuted,
+    borderLeftColor: Colors.primary,
   },
   replyQuoteLabel: {
     fontSize: 10,
     fontWeight: "700",
-    color: "#BAE6FD",
+  },
+  replyQuoteLabelMine: {
+    color: Colors.primaryBright,
+  },
+  replyQuoteLabelOther: {
+    color: Colors.primaryDeep,
   },
   replyQuoteText: {
     fontSize: 11,
-    color: "#E2E8F0",
+  },
+  replyQuoteTextMine: {
+    color: OUTGOING_QUOTE_TEXT,
+  },
+  replyQuoteTextOther: {
+    color: Colors.textSecondary,
   },
   bubbleText: {
     fontSize: 14,
-    color: "#F1F5F9",
+    color: Colors.textPrimary,
     lineHeight: 20,
   },
   bubbleTextMine: {
-    color: "#F8FAFC",
-  },
-  encryptedPlaceholder: {
-    fontStyle: "italic",
-    color: "#94A3B8",
+    color: Colors.inkOnDark,
   },
   bubbleMetaRow: {
     flexDirection: "row",
@@ -1628,10 +1888,10 @@ const styles = StyleSheet.create({
   },
   bubbleTime: {
     fontSize: 10,
-    color: "#64748B",
+    color: Colors.textMuted,
   },
   bubbleTimeMine: {
-    color: "#94A3B8",
+    color: OUTGOING_META_COLOR,
   },
   typingBar: {
     flexDirection: "row",
@@ -1642,68 +1902,55 @@ const styles = StyleSheet.create({
   },
   typingText: {
     fontSize: 12,
-    color: "#38BDF8",
+    color: Colors.primary,
     fontStyle: "italic",
+    fontWeight: "500",
   },
   replyPreviewBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.bgElevated,
     borderTopWidth: 1,
-    borderTopColor: "#1E293B",
+    borderTopColor: Colors.border,
     paddingHorizontal: 14,
     paddingVertical: 8,
     gap: 10,
   },
   replyPreviewContent: {
     flex: 1,
-    borderLeftWidth: 2,
-    borderLeftColor: "#38BDF8",
-    paddingLeft: 8,
+    backgroundColor: Colors.cardMuted,
+    borderLeftWidth: 3,
+    borderLeftColor: Colors.primary,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
   replyPreviewTitle: {
     fontSize: 11,
-    fontWeight: "600",
-    color: "#38BDF8",
+    fontWeight: "700",
+    color: Colors.primaryDeep,
   },
   replyPreviewBody: {
     fontSize: 12,
-    color: "#CBD5E1",
+    color: Colors.textSecondary,
+    marginTop: 1,
   },
   readOnlyBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: "#111827",
+    backgroundColor: Colors.goldSoft,
     borderTopWidth: 1,
-    borderTopColor: "#1E293B",
+    borderTopColor: Colors.goldBorder,
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
   readOnlyText: {
     fontSize: 13,
-    color: "#FDE68A",
+    color: Colors.textPrimary,
     fontWeight: "500",
-  },
-  dmLockedBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    backgroundColor: Colors.card,
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-  },
-  dmLockedText: {
-    fontSize: 13,
-    color: Colors.textSecondary,
-    fontWeight: "500",
-    textAlign: "center",
-    flexShrink: 1,
   },
   composerRow: {
     flexDirection: "row",
@@ -1731,16 +1978,18 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: Colors.primary,
+    backgroundColor: Colors.faculty,
     alignItems: "center",
     justifyContent: "center",
   },
   sendButtonDisabled: {
-    opacity: 0.45,
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
   sheetOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.6)",
+    backgroundColor: Colors.scrim,
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
@@ -1748,11 +1997,12 @@ const styles = StyleSheet.create({
   sheetCard: {
     width: "100%",
     maxWidth: 340,
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     overflow: "hidden",
+    ...CardElevation,
   },
   sheetAction: {
     flexDirection: "row",
@@ -1761,14 +2011,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 16,
   },
+  sheetActionPressed: {
+    backgroundColor: Colors.cardHover,
+  },
   sheetActionText: {
     fontSize: 15,
     fontWeight: "600",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
   },
   sheetDivider: {
     height: 1,
-    backgroundColor: "#1E293B",
+    backgroundColor: Colors.borderSubtle,
   },
   swipeReplyAction: {
     justifyContent: "center",
@@ -1780,17 +2033,21 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: "rgba(56, 189, 248, 0.14)",
+    backgroundColor: Colors.primarySoft,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.3)",
+    borderColor: Colors.primaryBorder,
     alignItems: "center",
     justifyContent: "center",
   },
   bubbleDeleted: {
-    opacity: 0.72,
+    opacity: 0.78,
   },
   deletedMessageText: {
     fontStyle: "italic",
-    color: "#94A3B8",
+    color: Colors.textMuted,
+  },
+  deletedMessageTextMine: {
+    fontStyle: "italic",
+    color: OUTGOING_DELETED_TEXT,
   },
 });

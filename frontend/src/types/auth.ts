@@ -35,6 +35,7 @@ export interface User {
   bio: string | null;
   dm_enabled: boolean;
   hide_notification_previews?: boolean;
+  silence_student_notifications_after_hours?: boolean;
   is_profile_complete: boolean;
   created_at: string;
   updated_at: string;
@@ -57,6 +58,7 @@ export interface OnboardingPayload {
   division?: string | null;
   bio?: string | null;
   dm_enabled?: boolean;
+  silence_student_notifications_after_hours?: boolean;
   faculty_category?: FacultyCategory;
   designation?: string | null;
   school?: string | null;

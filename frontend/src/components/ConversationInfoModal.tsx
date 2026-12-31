@@ -15,8 +15,20 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import * as Haptics from "expo-haptics";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  ReduceMotion,
+} from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
-import { CardElevation, Colors, Radii } from "../constants/theme";
+import {
+  CardElevation,
+  Colors,
+  Radii,
+  SERIF_FONT,
+} from "../constants/theme";
 import {
   addConversationMembers,
   ApiError,
@@ -80,6 +92,32 @@ const REPORT_CATEGORIES: {
   },
 ];
 
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+
+function triggerLightHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+}
+
+function triggerMediumHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  }
+}
+
+function triggerSelectionHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.selectionAsync();
+  }
+}
+
+function triggerNotificationHaptic(type: Haptics.NotificationFeedbackType) {
+  if (Platform.OS !== "web") {
+    void Haptics.notificationAsync(type);
+  }
+}
+
 function getCampusBadge(member: ConversationMemberItem): {
   label: string;
   bg: string;
@@ -89,28 +127,69 @@ function getCampusBadge(member: ConversationMemberItem): {
   if (member.user_role === "super_admin") {
     return {
       label: "Super Admin",
-      bg: Colors.goldSoft,
-      border: Colors.goldBorder,
-      color: Colors.goldLight,
+      bg: Colors.roseSoft,
+      border: Colors.roseBorder,
+      color: Colors.rose,
     };
   }
   if (member.user_role === "head") {
     return {
       label: "HOD",
-      bg: Colors.facultySoft,
-      border: Colors.facultyBorder,
-      color: Colors.facultyLight,
+      bg: Colors.goldSoft,
+      border: Colors.goldBorder,
+      color: Colors.gold,
     };
   }
   if (member.account_type === "faculty" || member.user_role === "staff") {
     return {
       label: "Faculty",
+      bg: Colors.facultySoft,
+      border: Colors.facultyBorder,
+      color: Colors.faculty,
+    };
+  }
+  if (member.account_type === "student" || member.user_role === "student") {
+    return {
+      label: "Student",
       bg: Colors.primarySoft,
       border: Colors.primaryBorder,
       color: Colors.primary,
     };
   }
   return null;
+}
+
+function getAvatarTone(member: ConversationMemberItem): {
+  bg: string;
+  border: string;
+  color: string;
+} {
+  if (member.user_role === "super_admin") {
+    return {
+      bg: Colors.roseSoft,
+      border: Colors.roseBorder,
+      color: Colors.rose,
+    };
+  }
+  if (member.user_role === "head") {
+    return {
+      bg: Colors.goldSoft,
+      border: Colors.goldBorder,
+      color: Colors.gold,
+    };
+  }
+  if (member.account_type === "faculty" || member.user_role === "staff") {
+    return {
+      bg: Colors.facultySoft,
+      border: Colors.facultyBorder,
+      color: Colors.faculty,
+    };
+  }
+  return {
+    bg: Colors.primarySoft,
+    border: Colors.primaryBorder,
+    color: Colors.primary,
+  };
 }
 
 function isFacultyAccount(user: User | null): boolean {
@@ -179,6 +258,7 @@ export default function ConversationInfoModal({
   const [reportError, setReportError] = useState<string | null>(null);
 
   const handleClose = useCallback(() => {
+    triggerLightHaptic();
     setShowAddPicker(false);
     setSearchQuery("");
     setSelectedUserIds(new Set());
@@ -291,6 +371,7 @@ export default function ConversationInfoModal({
     !reportSubmitting;
 
   const openSafetyModal = () => {
+    triggerLightHaptic();
     setSelectedMsgId(reportableMessages[0]?.id ?? null);
     setReportCategory(null);
     setReportReason("");
@@ -301,6 +382,7 @@ export default function ConversationInfoModal({
 
   const handleSubmitSafetyReport = async () => {
     if (!selectedMsgId || !reportCategory || !canSubmitReport) return;
+    triggerMediumHaptic();
     setReportError(null);
     setReportSubmitting(true);
     try {
@@ -309,10 +391,12 @@ export default function ConversationInfoModal({
         category: reportCategory,
         reason_text: trimmedReason,
       });
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       setSafetyOpen(false);
       handleClose();
       onSafetyReportSubmitted?.("Safety report submitted for moderation review.");
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       if (err instanceof ApiError) {
         setReportError(err.message);
         if (err.status === 409 || err.status === 429) {
@@ -333,6 +417,7 @@ export default function ConversationInfoModal({
 
   const handleToggleMute = async (nextValue: boolean) => {
     if (muting) return;
+    triggerSelectionHaptic();
     const prev = isMuted;
     onMutedChanged(nextValue);
     setMuting(true);
@@ -342,6 +427,7 @@ export default function ConversationInfoModal({
       await updateConversationMutedInCache(conversationId, res.is_muted);
       onMutedChanged(res.is_muted);
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       onMutedChanged(prev);
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to update mute setting."
@@ -352,6 +438,7 @@ export default function ConversationInfoModal({
   };
 
   const toggleSelectCandidate = (uid: string) => {
+    triggerSelectionHaptic();
     setSelectedUserIds((prev) => {
       const next = new Set(prev);
       if (next.has(uid)) {
@@ -365,6 +452,7 @@ export default function ConversationInfoModal({
 
   const handleAddSelected = async () => {
     if (selectedUserIds.size === 0 || submittingAdd) return;
+    triggerLightHaptic();
     setSubmittingAdd(true);
     setErrorMsg(null);
     try {
@@ -375,11 +463,13 @@ export default function ConversationInfoModal({
         Array.from(selectedUserIds),
         roleToAssign
       );
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       setMembers(updated.members);
       setSelectedUserIds(new Set());
       setShowAddPicker(false);
       setSearchQuery("");
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setErrorMsg(
         err instanceof ApiError
           ? err.message
@@ -395,6 +485,7 @@ export default function ConversationInfoModal({
     nextRole: "member" | "poster" | "admin"
   ) => {
     if (updatingMember) return;
+    triggerMediumHaptic();
     setUpdatingMember(true);
     setErrorMsg(null);
     try {
@@ -403,9 +494,11 @@ export default function ConversationInfoModal({
         target.user_id,
         nextRole
       );
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       setMembers(updated.members);
       setSelectedMember(null);
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setSelectedMember(null);
       setErrorMsg(
         err instanceof ApiError
@@ -419,6 +512,7 @@ export default function ConversationInfoModal({
 
   const handleRemoveMember = async (target: ConversationMemberItem) => {
     if (updatingMember) return;
+    triggerMediumHaptic();
     setUpdatingMember(true);
     setErrorMsg(null);
     try {
@@ -426,9 +520,11 @@ export default function ConversationInfoModal({
         conversationId,
         target.user_id
       );
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       setMembers(updated.members);
       setSelectedMember(null);
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setSelectedMember(null);
       setErrorMsg(
         err instanceof ApiError ? err.message : "Failed to remove member."
@@ -445,9 +541,11 @@ export default function ConversationInfoModal({
     try {
       await removeConversationMember(conversationId, currentUser.id);
       await removeCachedConversation(conversationId);
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
       handleClose();
       onLeftConversation();
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setErrorMsg(
         err instanceof ApiError ? err.message : "Failed to leave conversation."
       );
@@ -457,6 +555,7 @@ export default function ConversationInfoModal({
   };
 
   const handleLeavePress = () => {
+    triggerMediumHaptic();
     const noun = convType === "broadcast" ? "Broadcast" : "Group";
     if (Platform.OS === "web") {
       void performLeave();
@@ -492,6 +591,7 @@ export default function ConversationInfoModal({
 
   const renderMemberRow = ({ item }: { item: ConversationMemberItem }) => {
     const campusBadge = getCampusBadge(item);
+    const avatarTone = getAvatarTone(item);
     const isMe = item.user_id === currentUser?.id;
     const actionable = canActOnMember(item);
     const subtitle =
@@ -506,11 +606,22 @@ export default function ConversationInfoModal({
           actionable && pressed && styles.memberRowPressed,
         ]}
         onPress={() => {
-          if (actionable) setSelectedMember(item);
+          if (actionable) {
+            triggerSelectionHaptic();
+            setSelectedMember(item);
+          }
         }}
       >
-        <View style={styles.memberAvatar}>
-          <Text style={styles.memberAvatarText}>
+        <View
+          style={[
+            styles.memberAvatar,
+            {
+              backgroundColor: avatarTone.bg,
+              borderColor: avatarTone.border,
+            },
+          ]}
+        >
+          <Text style={[styles.memberAvatarText, { color: avatarTone.color }]}>
             {(item.full_name || "?").charAt(0).toUpperCase()}
           </Text>
         </View>
@@ -545,7 +656,7 @@ export default function ConversationInfoModal({
             )}
             {item.role === "poster" && (
               <View style={[styles.badge, styles.posterBadge]}>
-                <Text style={[styles.badgeText, { color: Colors.goldLight }]}>
+                <Text style={[styles.badgeText, { color: Colors.gold }]}>
                   Poster
                 </Text>
               </View>
@@ -581,23 +692,35 @@ export default function ConversationInfoModal({
         >
           {/* Header */}
           <View style={styles.header}>
-            <Pressable style={styles.closeBtn} onPress={handleClose} hitSlop={8}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.closeBtn,
+                pressed && styles.closeBtnPressed,
+              ]}
+              onPress={handleClose}
+              hitSlop={8}
+            >
               <Ionicons name="close" size={20} color={Colors.textPrimary} />
             </Pressable>
-            <Text style={styles.headerTitle}>
-              {convType === "dm"
-                ? "Chat Info"
-                : convType === "broadcast"
-                  ? "Broadcast Info"
-                  : "Group Info"}
-            </Text>
-            <View style={{ width: 36 }} />
+            <View style={styles.headerTitleWrap}>
+              <Text style={styles.headerTitle}>
+                {convType === "dm"
+                  ? "Chat Info"
+                  : convType === "broadcast"
+                    ? "Broadcast Info"
+                    : "Group Info"}
+              </Text>
+              <View style={styles.headerAccentDot} />
+            </View>
+            <View style={styles.headerSpacer} />
           </View>
 
           {errorMsg && (
             <View style={styles.errorBanner}>
               <Ionicons name="alert-circle" size={16} color={Colors.danger} />
-              <Text style={styles.errorText}>{errorMsg}</Text>
+              <Text style={styles.errorText} selectable>
+                {errorMsg}
+              </Text>
             </View>
           )}
 
@@ -606,19 +729,55 @@ export default function ConversationInfoModal({
             keyExtractor={(item) => item.user_id}
             renderItem={renderMemberRow}
             contentContainerStyle={styles.listContent}
+            keyboardShouldPersistTaps="handled"
             ListHeaderComponent={
               <View style={styles.topSection}>
                 {/* Summary Card */}
                 {convType === "dm" ? (
-                  <View style={styles.summaryCard}>
-                    <View style={[styles.heroIcon, styles.heroDm]}>
-                      <Text style={styles.heroDmInitial}>
-                        {(peerMember?.full_name || title || "?")
-                          .charAt(0)
-                          .toUpperCase()}
-                      </Text>
-                    </View>
-                    <Text style={styles.convTitle}>
+                  <Animated.View
+                    entering={FadeInDown.duration(240)
+                      .easing(EASE_OUT)
+                      .reduceMotion(ReduceMotion.System)}
+                    style={styles.summaryCard}
+                  >
+                    {(() => {
+                      const peerTone = peerMember
+                        ? getAvatarTone(peerMember)
+                        : peerAccountType === "faculty"
+                          ? {
+                              bg: Colors.facultySoft,
+                              border: Colors.facultyBorder,
+                              color: Colors.faculty,
+                            }
+                          : {
+                              bg: Colors.primarySoft,
+                              border: Colors.primaryBorder,
+                              color: Colors.primary,
+                            };
+                      return (
+                        <View
+                          style={[
+                            styles.heroIcon,
+                            {
+                              backgroundColor: peerTone.bg,
+                              borderColor: peerTone.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.heroDmInitial,
+                              { color: peerTone.color },
+                            ]}
+                          >
+                            {(peerMember?.full_name || title || "?")
+                              .charAt(0)
+                              .toUpperCase()}
+                          </Text>
+                        </View>
+                      );
+                    })()}
+                    <Text style={styles.convTitle} selectable>
                       {peerMember?.full_name || title}
                     </Text>
                     <View style={styles.dmBadgeRow}>
@@ -628,11 +787,18 @@ export default function ConversationInfoModal({
                           : peerAccountType === "faculty"
                             ? {
                                 label: "Faculty",
-                                bg: Colors.primarySoft,
-                                border: Colors.primaryBorder,
-                                color: Colors.primary,
+                                bg: Colors.facultySoft,
+                                border: Colors.facultyBorder,
+                                color: Colors.faculty,
                               }
-                            : null;
+                            : peerAccountType === "student"
+                              ? {
+                                  label: "Student",
+                                  bg: Colors.primarySoft,
+                                  border: Colors.primaryBorder,
+                                  color: Colors.primary,
+                                }
+                              : null;
                         return peerBadge ? (
                           <View
                             style={[
@@ -687,15 +853,25 @@ export default function ConversationInfoModal({
                       </View>
                     </View>
                     {(peerMember?.designation || peerMember?.department) && (
-                      <Text style={styles.convMeta}>
+                      <Text style={styles.convMeta} selectable>
                         {[peerMember.designation, peerMember.department]
                           .filter(Boolean)
                           .join(" • ")}
                       </Text>
                     )}
-                  </View>
+                    {peerMember?.email && (
+                      <Text style={styles.convEmail} selectable>
+                        {peerMember.email}
+                      </Text>
+                    )}
+                  </Animated.View>
                 ) : (
-                  <View style={styles.summaryCard}>
+                  <Animated.View
+                    entering={FadeInDown.duration(240)
+                      .easing(EASE_OUT)
+                      .reduceMotion(ReduceMotion.System)}
+                    style={styles.summaryCard}
+                  >
                     <View
                       style={[
                         styles.heroIcon,
@@ -720,17 +896,22 @@ export default function ConversationInfoModal({
                       • {members.length}{" "}
                       {members.length === 1 ? "member" : "members"}
                     </Text>
-                  </View>
+                  </Animated.View>
                 )}
 
                 {/* Mute Notifications Card */}
                 <View style={styles.muteCard}>
                   <View style={styles.muteLeft}>
-                    <View style={styles.muteIconBox}>
+                    <View
+                      style={[
+                        styles.muteIconBox,
+                        isMuted && styles.muteIconBoxMuted,
+                      ]}
+                    >
                       <Ionicons
                         name={isMuted ? "notifications-off" : "notifications"}
                         size={18}
-                        color={isMuted ? Colors.gold : Colors.primary}
+                        color={isMuted ? Colors.gold : Colors.faculty}
                       />
                     </View>
                     <View style={styles.flexOne}>
@@ -748,9 +929,10 @@ export default function ConversationInfoModal({
                     disabled={muting}
                     trackColor={{
                       false: Colors.border,
-                      true: Colors.primaryDeep,
+                      true: Colors.faculty,
                     }}
-                    thumbColor={isMuted ? Colors.primary : Colors.textSecondary}
+                    thumbColor={Colors.card}
+                    ios_backgroundColor={Colors.border}
                   />
                 </View>
 
@@ -762,13 +944,19 @@ export default function ConversationInfoModal({
                     </Text>
                     {canManageMembers && (
                       <Pressable
-                        style={styles.addBtn}
-                        onPress={() => setShowAddPicker((prev) => !prev)}
+                        style={({ pressed }) => [
+                          styles.addBtn,
+                          pressed && styles.addBtnPressed,
+                        ]}
+                        onPress={() => {
+                          triggerLightHaptic();
+                          setShowAddPicker((prev) => !prev);
+                        }}
                       >
                         <Ionicons
                           name={showAddPicker ? "close" : "person-add-outline"}
                           size={15}
-                          color={Colors.primary}
+                          color={Colors.faculty}
                         />
                         <Text style={styles.addBtnText}>
                           {showAddPicker ? "Close" : "Add Members"}
@@ -780,7 +968,12 @@ export default function ConversationInfoModal({
 
                 {/* Inline Add Members Picker */}
                 {showAddPicker && canManageMembers && (
-                  <View style={styles.pickerCard}>
+                  <Animated.View
+                    entering={FadeIn.duration(180)
+                      .easing(EASE_OUT)
+                      .reduceMotion(ReduceMotion.System)}
+                    style={styles.pickerCard}
+                  >
                     <View style={styles.searchBox}>
                       <Ionicons
                         name="search"
@@ -804,7 +997,10 @@ export default function ConversationInfoModal({
                             styles.roleChip,
                             addRole === "member" && styles.roleChipActive,
                           ]}
-                          onPress={() => setAddRole("member")}
+                          onPress={() => {
+                            triggerSelectionHaptic();
+                            setAddRole("member");
+                          }}
                         >
                           <Text
                             style={[
@@ -820,7 +1016,10 @@ export default function ConversationInfoModal({
                             styles.roleChip,
                             addRole === "poster" && styles.roleChipActive,
                           ]}
-                          onPress={() => setAddRole("poster")}
+                          onPress={() => {
+                            triggerSelectionHaptic();
+                            setAddRole("poster");
+                          }}
                         >
                           <Text
                             style={[
@@ -838,7 +1037,7 @@ export default function ConversationInfoModal({
                       <ActivityIndicator
                         size="small"
                         color={Colors.primary}
-                        style={{ marginVertical: 12 }}
+                        style={styles.inlineSpinner}
                       />
                     ) : searchResults.length === 0 ? (
                       <Text style={styles.emptySearchText}>
@@ -851,7 +1050,10 @@ export default function ConversationInfoModal({
                           return (
                             <Pressable
                               key={u.id}
-                              style={styles.candidateRow}
+                              style={[
+                                styles.candidateRow,
+                                checked && styles.candidateRowChecked,
+                              ]}
                               onPress={() => toggleSelectCandidate(u.id)}
                             >
                               <View style={styles.flexOne}>
@@ -876,7 +1078,7 @@ export default function ConversationInfoModal({
                                 }
                                 size={20}
                                 color={
-                                  checked ? Colors.primary : Colors.textMuted
+                                  checked ? Colors.faculty : Colors.textMuted
                                 }
                               />
                             </Pressable>
@@ -886,8 +1088,9 @@ export default function ConversationInfoModal({
                     )}
 
                     <Pressable
-                      style={[
+                      style={({ pressed }) => [
                         styles.confirmAddBtn,
+                        pressed && styles.confirmAddBtnPressed,
                         (selectedUserIds.size === 0 || submittingAdd) &&
                           styles.btnDisabled,
                       ]}
@@ -905,14 +1108,14 @@ export default function ConversationInfoModal({
                         </Text>
                       )}
                     </Pressable>
-                  </View>
+                  </Animated.View>
                 )}
 
                 {loading && members.length === 0 && (
                   <ActivityIndicator
                     size="small"
                     color={Colors.primary}
-                    style={{ marginVertical: 16 }}
+                    style={styles.membersSpinner}
                   />
                 )}
               </View>
@@ -921,7 +1124,11 @@ export default function ConversationInfoModal({
               <View style={styles.footerActions}>
                 {convType !== "dm" && (
                   <Pressable
-                    style={[styles.leaveBtn, leaving && styles.btnDisabled]}
+                    style={({ pressed }) => [
+                      styles.leaveBtn,
+                      pressed && styles.leaveBtnPressed,
+                      leaving && styles.btnDisabled,
+                    ]}
                     disabled={leaving}
                     onPress={handleLeavePress}
                   >
@@ -941,13 +1148,16 @@ export default function ConversationInfoModal({
                 )}
 
                 <Pressable
-                  style={styles.safetyTriggerBtn}
+                  style={({ pressed }) => [
+                    styles.safetyTriggerBtn,
+                    pressed && styles.safetyTriggerBtnPressed,
+                  ]}
                   onPress={openSafetyModal}
                 >
                   <Ionicons
                     name="shield-outline"
                     size={16}
-                    color={Colors.textSecondary}
+                    color={Colors.rose}
                   />
                   <Text style={styles.safetyTriggerText}>
                     Report Harassment / Safety Issue
@@ -968,14 +1178,24 @@ export default function ConversationInfoModal({
               style={styles.actionOverlay}
               onPress={() => setSelectedMember(null)}
             >
-              <View style={styles.actionCard}>
+              <Animated.View
+                entering={FadeIn.duration(160)
+                  .easing(EASE_OUT)
+                  .reduceMotion(ReduceMotion.System)}
+                style={styles.actionCard}
+                onStartShouldSetResponder={() => true}
+              >
                 {selectedMember && (
                   <>
                     <View style={styles.actionHeader}>
                       <Text style={styles.actionTitle} numberOfLines={1}>
                         {selectedMember.full_name}
                       </Text>
-                      <Text style={styles.actionSub} numberOfLines={1}>
+                      <Text
+                        style={styles.actionSub}
+                        numberOfLines={1}
+                        selectable
+                      >
                         {selectedMember.email}
                       </Text>
                     </View>
@@ -984,7 +1204,10 @@ export default function ConversationInfoModal({
                       <>
                         <View style={styles.actionDivider} />
                         <Pressable
-                          style={styles.actionBtn}
+                          style={({ pressed }) => [
+                            styles.actionBtn,
+                            pressed && styles.actionBtnPressed,
+                          ]}
                           disabled={updatingMember}
                           onPress={() =>
                             void handleRoleUpdate(
@@ -1002,7 +1225,7 @@ export default function ConversationInfoModal({
                                 : "shield-checkmark-outline"
                             }
                             size={18}
-                            color={Colors.primary}
+                            color={Colors.emerald}
                           />
                           <Text style={styles.actionBtnText}>
                             {selectedMember.role === "admin"
@@ -1019,7 +1242,10 @@ export default function ConversationInfoModal({
                         <>
                           <View style={styles.actionDivider} />
                           <Pressable
-                            style={styles.actionBtn}
+                            style={({ pressed }) => [
+                              styles.actionBtn,
+                              pressed && styles.actionBtnPressed,
+                            ]}
                             disabled={updatingMember}
                             onPress={() =>
                               void handleRoleUpdate(
@@ -1033,7 +1259,7 @@ export default function ConversationInfoModal({
                             <Ionicons
                               name="megaphone-outline"
                               size={18}
-                              color={Colors.goldLight}
+                              color={Colors.gold}
                             />
                             <Text style={styles.actionBtnText}>
                               {selectedMember.role === "poster"
@@ -1044,7 +1270,10 @@ export default function ConversationInfoModal({
 
                           <View style={styles.actionDivider} />
                           <Pressable
-                            style={styles.actionBtn}
+                            style={({ pressed }) => [
+                              styles.actionBtn,
+                              pressed && styles.actionBtnPressed,
+                            ]}
                             disabled={updatingMember}
                             onPress={() =>
                               void handleRoleUpdate(
@@ -1071,7 +1300,10 @@ export default function ConversationInfoModal({
 
                     <View style={styles.actionDivider} />
                     <Pressable
-                      style={styles.actionBtn}
+                      style={({ pressed }) => [
+                        styles.actionBtn,
+                        pressed && styles.actionBtnDangerPressed,
+                      ]}
                       disabled={updatingMember}
                       onPress={() => void handleRemoveMember(selectedMember)}
                     >
@@ -1089,7 +1321,7 @@ export default function ConversationInfoModal({
                     </Pressable>
                   </>
                 )}
-              </View>
+              </Animated.View>
             </Pressable>
           </Modal>
 
@@ -1107,8 +1339,14 @@ export default function ConversationInfoModal({
               >
                 <View style={styles.header}>
                   <Pressable
-                    style={styles.closeBtn}
-                    onPress={() => setSafetyOpen(false)}
+                    style={({ pressed }) => [
+                      styles.closeBtn,
+                      pressed && styles.closeBtnPressed,
+                    ]}
+                    onPress={() => {
+                      triggerLightHaptic();
+                      setSafetyOpen(false);
+                    }}
                     hitSlop={8}
                   >
                     <Ionicons
@@ -1117,8 +1355,11 @@ export default function ConversationInfoModal({
                       color={Colors.textPrimary}
                     />
                   </Pressable>
-                  <Text style={styles.headerTitle}>Safety Report</Text>
-                  <View style={{ width: 36 }} />
+                  <View style={styles.headerTitleWrap}>
+                    <Text style={styles.headerTitle}>Safety Report</Text>
+                    <View style={styles.headerRoseDot} />
+                  </View>
+                  <View style={styles.headerSpacer} />
                 </View>
 
                 <ScrollView
@@ -1129,7 +1370,7 @@ export default function ConversationInfoModal({
                     <Ionicons
                       name="shield-checkmark-outline"
                       size={18}
-                      color={Colors.primary}
+                      color={Colors.rose}
                     />
                     <Text style={styles.safetyNoticeText}>
                       Only the single message you select is disclosed to campus
@@ -1138,13 +1379,15 @@ export default function ConversationInfoModal({
                   </View>
 
                   {reportError && (
-                    <View style={styles.errorBanner}>
+                    <View style={styles.errorBannerRounded}>
                       <Ionicons
                         name="alert-circle"
                         size={16}
                         color={Colors.danger}
                       />
-                      <Text style={styles.errorText}>{reportError}</Text>
+                      <Text style={styles.errorText} selectable>
+                        {reportError}
+                      </Text>
                     </View>
                   )}
 
@@ -1177,7 +1420,10 @@ export default function ConversationInfoModal({
                               styles.msgPickRow,
                               selected && styles.msgPickRowActive,
                             ]}
-                            onPress={() => setSelectedMsgId(m.id)}
+                            onPress={() => {
+                              triggerSelectionHaptic();
+                              setSelectedMsgId(m.id);
+                            }}
                           >
                             <View style={styles.flexOne}>
                               <View style={styles.msgPickTop}>
@@ -1203,9 +1449,7 @@ export default function ConversationInfoModal({
                                   : "radio-button-off"
                               }
                               size={18}
-                              color={
-                                selected ? Colors.primary : Colors.textMuted
-                              }
+                              color={selected ? Colors.rose : Colors.textMuted}
                             />
                           </Pressable>
                         );
@@ -1226,7 +1470,10 @@ export default function ConversationInfoModal({
                             styles.categoryCard,
                             active && styles.categoryCardActive,
                           ]}
-                          onPress={() => setReportCategory(cat.key)}
+                          onPress={() => {
+                            triggerSelectionHaptic();
+                            setReportCategory(cat.key);
+                          }}
                         >
                           <View style={styles.flexOne}>
                             <Text
@@ -1244,7 +1491,7 @@ export default function ConversationInfoModal({
                               active ? "checkmark-circle" : "ellipse-outline"
                             }
                             size={20}
-                            color={active ? Colors.primary : Colors.textMuted}
+                            color={active ? Colors.rose : Colors.textMuted}
                           />
                         </Pressable>
                       );
@@ -1276,14 +1523,15 @@ export default function ConversationInfoModal({
 
                   <Pressable
                     style={styles.confirmCheckRow}
-                    onPress={() => setReportConfirmed((prev) => !prev)}
+                    onPress={() => {
+                      triggerSelectionHaptic();
+                      setReportConfirmed((prev) => !prev);
+                    }}
                   >
                     <Ionicons
                       name={reportConfirmed ? "checkbox" : "square-outline"}
                       size={22}
-                      color={
-                        reportConfirmed ? Colors.primary : Colors.textMuted
-                      }
+                      color={reportConfirmed ? Colors.rose : Colors.textMuted}
                     />
                     <Text style={styles.confirmCheckText}>
                       I confirm this report is truthful. My verified DESPU
@@ -1293,15 +1541,19 @@ export default function ConversationInfoModal({
                   </Pressable>
 
                   <Pressable
-                    style={[
+                    style={({ pressed }) => [
                       styles.safetySubmitBtn,
+                      pressed && styles.safetySubmitBtnPressed,
                       !canSubmitReport && styles.btnDisabled,
                     ]}
                     disabled={!canSubmitReport}
                     onPress={() => void handleSubmitSafetyReport()}
                   >
                     {reportSubmitting ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
+                      <ActivityIndicator
+                        size="small"
+                        color={Colors.inkOnDark}
+                      />
                     ) : (
                       <Text style={styles.safetySubmitText}>
                         Submit Safety Report
@@ -1346,10 +1598,36 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  closeBtnPressed: {
+    backgroundColor: Colors.cardHover,
+  },
+  headerTitleWrap: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 5,
+  },
   headerTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: "700",
+    letterSpacing: -0.2,
     color: Colors.textPrimary,
+  },
+  headerAccentDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 1.5,
+    backgroundColor: Colors.primaryBright,
+    marginBottom: 4,
+  },
+  headerRoseDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 1.5,
+    backgroundColor: Colors.rose,
+    marginBottom: 4,
+  },
+  headerSpacer: {
+    width: 36,
   },
   errorBanner: {
     flexDirection: "row",
@@ -1361,9 +1639,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
+  errorBannerRounded: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
   errorText: {
     flex: 1,
     fontSize: 12,
+    lineHeight: 17,
     color: Colors.dangerLight,
   },
   listContent: {
@@ -1372,43 +1663,57 @@ const styles = StyleSheet.create({
   },
   topSection: {
     gap: 14,
-    marginBottom: 8,
+    marginBottom: 10,
   },
   summaryCard: {
     alignItems: "center",
     backgroundColor: Colors.card,
     borderWidth: 1,
     borderColor: Colors.border,
-    borderRadius: Radii.lg,
-    paddingVertical: 20,
-    paddingHorizontal: 16,
+    borderRadius: Radii.xl,
+    borderCurve: "continuous",
+    paddingVertical: 22,
+    paddingHorizontal: 18,
     gap: 6,
     ...CardElevation,
   },
   heroIcon: {
-    width: 56,
-    height: 56,
+    width: 60,
+    height: 60,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 4,
   },
   heroGroup: {
     backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
   },
   heroBroadcast: {
     backgroundColor: Colors.goldSoft,
+    borderColor: Colors.goldBorder,
   },
   convTitle: {
-    fontSize: 18,
+    fontSize: 19,
     fontWeight: "800",
+    letterSpacing: -0.3,
     color: Colors.textPrimary,
     textAlign: "center",
   },
   convMeta: {
-    fontSize: 12,
+    fontSize: 13,
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
     color: Colors.textSecondary,
-    fontWeight: "500",
+    textAlign: "center",
+    marginTop: 2,
+  },
+  convEmail: {
+    fontSize: 12,
+    color: Colors.textMuted,
+    textAlign: "center",
   },
   muteCard: {
     flexDirection: "row",
@@ -1418,9 +1723,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 10,
+    paddingVertical: 13,
+    gap: 12,
+    ...CardElevation,
   },
   muteLeft: {
     flex: 1,
@@ -1429,12 +1736,19 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   muteIconBox: {
-    width: 36,
-    height: 36,
+    width: 38,
+    height: 38,
     borderRadius: Radii.md,
-    backgroundColor: Colors.cardMuted,
+    borderCurve: "continuous",
+    backgroundColor: Colors.facultySoft,
+    borderWidth: 1,
+    borderColor: Colors.facultyBorder,
     alignItems: "center",
     justifyContent: "center",
+  },
+  muteIconBoxMuted: {
+    backgroundColor: Colors.goldSoft,
+    borderColor: Colors.goldBorder,
   },
   muteTitle: {
     fontSize: 14,
@@ -1443,6 +1757,7 @@ const styles = StyleSheet.create({
   },
   muteSub: {
     fontSize: 11,
+    lineHeight: 16,
     color: Colors.textSecondary,
     marginTop: 2,
   },
@@ -1462,36 +1777,42 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 10,
+    paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.primarySoft,
+    backgroundColor: Colors.facultySoft,
     borderWidth: 1,
-    borderColor: Colors.primaryBorder,
+    borderColor: Colors.facultyBorder,
+  },
+  addBtnPressed: {
+    backgroundColor: Colors.cardHover,
   },
   addBtnText: {
     fontSize: 12,
     fontWeight: "600",
-    color: Colors.primary,
+    color: Colors.faculty,
   },
   pickerCard: {
     backgroundColor: Colors.card,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.lg,
-    padding: 12,
+    borderCurve: "continuous",
+    padding: 13,
     gap: 10,
+    ...CardElevation,
   },
   searchBox: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: Colors.bg,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: Colors.borderSubtle,
     borderRadius: Radii.md,
-    paddingHorizontal: 10,
-    height: 40,
+    borderCurve: "continuous",
+    paddingHorizontal: 11,
+    height: 42,
   },
   searchInput: {
     flex: 1,
@@ -1509,16 +1830,16 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   roleChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: Radii.pill,
-    backgroundColor: Colors.bg,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
     borderColor: Colors.border,
   },
   roleChipActive: {
-    backgroundColor: Colors.primarySoft,
-    borderColor: Colors.primary,
+    backgroundColor: Colors.faculty,
+    borderColor: Colors.faculty,
   },
   roleChipText: {
     fontSize: 11,
@@ -1526,7 +1847,13 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
   },
   roleChipTextActive: {
-    color: Colors.primary,
+    color: Colors.inkOnDark,
+  },
+  inlineSpinner: {
+    marginVertical: 12,
+  },
+  membersSpinner: {
+    marginVertical: 16,
   },
   candidateList: {
     gap: 6,
@@ -1535,10 +1862,17 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
     borderRadius: Radii.sm,
+    borderCurve: "continuous",
     backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+  },
+  candidateRowChecked: {
+    backgroundColor: Colors.facultySoft,
+    borderColor: Colors.facultyBorder,
   },
   candidateName: {
     fontSize: 13,
@@ -1557,10 +1891,14 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   confirmAddBtn: {
-    backgroundColor: Colors.primary,
+    backgroundColor: Colors.primaryBright,
     borderRadius: Radii.md,
-    paddingVertical: 11,
+    borderCurve: "continuous",
+    paddingVertical: 12,
     alignItems: "center",
+  },
+  confirmAddBtnPressed: {
+    backgroundColor: Colors.primary,
   },
   confirmAddBtnText: {
     fontSize: 13,
@@ -1568,7 +1906,7 @@ const styles = StyleSheet.create({
     color: Colors.inkOnAccent,
   },
   btnDisabled: {
-    opacity: 0.5,
+    opacity: 0.45,
   },
   memberRow: {
     flexDirection: "row",
@@ -1578,27 +1916,26 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
     marginBottom: 8,
   },
   memberRowPressed: {
     backgroundColor: Colors.cardHover,
   },
   memberAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: Colors.bgElevated,
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    borderCurve: "continuous",
     borderWidth: 1,
-    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
   },
   memberAvatarText: {
     fontSize: 15,
     fontWeight: "700",
-    color: Colors.primary,
   },
   memberInfo: {
     flex: 1,
@@ -1617,13 +1954,14 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   memberSub: {
-    fontSize: 11,
+    fontSize: 12,
     color: Colors.textSecondary,
   },
   badge: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
+    borderCurve: "continuous",
     borderWidth: 1,
   },
   adminBadge: {
@@ -1639,7 +1977,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   leaveBtn: {
-    marginTop: 14,
+    marginTop: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1648,7 +1986,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.dangerBorder,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingVertical: 13,
+  },
+  leaveBtnPressed: {
+    opacity: 0.82,
   },
   leaveBtnText: {
     fontSize: 14,
@@ -1657,7 +1999,7 @@ const styles = StyleSheet.create({
   },
   actionOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.6)",
+    backgroundColor: Colors.scrim,
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
@@ -1667,9 +2009,11 @@ const styles = StyleSheet.create({
     maxWidth: 340,
     backgroundColor: Colors.card,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: Colors.border,
     overflow: "hidden",
+    ...CardElevation,
   },
   actionHeader: {
     paddingHorizontal: 16,
@@ -1688,7 +2032,7 @@ const styles = StyleSheet.create({
   },
   actionDivider: {
     height: 1,
-    backgroundColor: Colors.border,
+    backgroundColor: Colors.borderSubtle,
   },
   actionBtn: {
     flexDirection: "row",
@@ -1697,25 +2041,26 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
+  actionBtnPressed: {
+    backgroundColor: Colors.cardHover,
+  },
+  actionBtnDangerPressed: {
+    backgroundColor: Colors.dangerSoft,
+  },
   actionBtnText: {
     fontSize: 14,
     fontWeight: "600",
     color: Colors.textPrimary,
   },
-  heroDm: {
-    backgroundColor: Colors.primarySoft,
-    borderColor: Colors.primaryBorder,
-  },
   heroDmInitial: {
     fontSize: 24,
     fontWeight: "800",
-    color: Colors.primary,
   },
   dmBadgeRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    marginTop: 8,
+    marginTop: 6,
   },
   onlinePill: {
     flexDirection: "row",
@@ -1731,7 +2076,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.emeraldBorder,
   },
   onlinePillOffline: {
-    backgroundColor: Colors.card,
+    backgroundColor: Colors.cardMuted,
     borderColor: Colors.border,
   },
   onlinePillDot: {
@@ -1748,21 +2093,25 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   safetyTriggerBtn: {
-    marginTop: 6,
+    marginTop: 4,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 7,
     paddingVertical: 12,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     borderWidth: 1,
-    borderColor: Colors.border,
-    backgroundColor: Colors.bgElevated,
+    borderColor: Colors.roseBorder,
+    backgroundColor: Colors.roseSoft,
+  },
+  safetyTriggerBtnPressed: {
+    opacity: 0.82,
   },
   safetyTriggerText: {
     fontSize: 13,
     fontWeight: "600",
-    color: Colors.textSecondary,
+    color: Colors.rose,
   },
   safetyScrollContent: {
     padding: 16,
@@ -1773,10 +2122,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 10,
-    backgroundColor: Colors.primarySoft,
+    backgroundColor: Colors.roseSoft,
     borderWidth: 1,
-    borderColor: Colors.primaryBorder,
+    borderColor: Colors.roseBorder,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
   },
   safetyNoticeText: {
@@ -1788,7 +2138,7 @@ const styles = StyleSheet.create({
   safetySectionLabel: {
     fontSize: 11,
     fontWeight: "700",
-    color: Colors.textSecondary,
+    color: Colors.textMuted,
     letterSpacing: 0.7,
     marginTop: 4,
   },
@@ -1797,6 +2147,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 14,
   },
   pickerList: {
@@ -1810,11 +2161,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
   },
   msgPickRowActive: {
-    borderColor: Colors.primary,
-    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.rose,
+    backgroundColor: Colors.roseSoft,
   },
   msgPickTop: {
     flexDirection: "row",
@@ -1849,11 +2201,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
   },
   categoryCardActive: {
-    borderColor: Colors.primary,
-    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.rose,
+    backgroundColor: Colors.roseSoft,
   },
   categoryTitle: {
     fontSize: 14,
@@ -1861,7 +2214,7 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
   },
   categoryTitleActive: {
-    color: Colors.primary,
+    color: Colors.rose,
   },
   categoryHint: {
     fontSize: 11,
@@ -1883,10 +2236,11 @@ const styles = StyleSheet.create({
     color: Colors.emerald,
   },
   safetyReasonInput: {
-    backgroundColor: Colors.card,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 12,
     minHeight: 96,
     textAlignVertical: "top",
@@ -1909,13 +2263,17 @@ const styles = StyleSheet.create({
     marginTop: 6,
     backgroundColor: Colors.danger,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingVertical: 14,
     alignItems: "center",
     justifyContent: "center",
   },
+  safetySubmitBtnPressed: {
+    backgroundColor: Colors.dangerLight,
+  },
   safetySubmitText: {
     fontSize: 14,
     fontWeight: "700",
-    color: "#FFFFFF",
+    color: Colors.inkOnDark,
   },
 });

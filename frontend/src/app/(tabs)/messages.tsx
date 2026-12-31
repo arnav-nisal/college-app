@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -14,18 +15,34 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
+import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
+import Animated, {
+  Easing,
+  FadeIn,
+  FadeInDown,
+  FadeOutUp,
+  ReduceMotion,
+} from "react-native-reanimated";
 import { useAuth } from "../../context/AuthContext";
-import { CardElevation, Colors, Radii } from "../../constants/theme";
+import {
+  CardElevation,
+  Colors,
+  Radii,
+  SERIF_FONT,
+} from "../../constants/theme";
 import {
   ApiError,
   createGroupOrBroadcast,
   fetchConversations,
   getOrCreateDm,
   searchChatUsers,
-  updateDmSettings,
+  updateChatPrivacySettings,
 } from "../../services/api";
 import {
   getCachedConversations,
@@ -36,6 +53,33 @@ import type { ConversationItem, UserSearchResult } from "../../types/chat";
 
 type InboxTab = "groups" | "dms";
 type ComposeMode = "dm" | "group" | "broadcast";
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+
+const bannerEnter = FadeInDown.duration(240)
+  .easing(EASE_OUT)
+  .withInitialValues({ opacity: 0, transform: [{ translateY: -6 }] })
+  .reduceMotion(ReduceMotion.System);
+
+const bannerExit = FadeOutUp.duration(180)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+
+const emptyEnter = FadeIn.duration(320)
+  .easing(EASE_OUT)
+  .reduceMotion(ReduceMotion.System);
+
+function triggerSelectionHaptic(): void {
+  if (Platform.OS !== "web") {
+    Haptics.selectionAsync().catch(() => {});
+  }
+}
+
+function triggerLightHaptic(): void {
+  if (Platform.OS !== "web") {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }
+}
 
 function formatConversationTime(iso?: string | null): string {
   if (!iso) return "";
@@ -62,16 +106,47 @@ function getConversationPreview(conv: ConversationItem): string {
   return conv.latest_message.plaintext || "Message";
 }
 
+function getRoleAccent(role?: string | null): {
+  bg: string;
+  border: string;
+  fg: string;
+} {
+  if (role === "super_admin" || role === "admin") {
+    return {
+      bg: Colors.roseSoft,
+      border: Colors.roseBorder,
+      fg: Colors.rose,
+    };
+  }
+  if (role === "head") {
+    return {
+      bg: Colors.goldSoft,
+      border: Colors.goldBorder,
+      fg: Colors.gold,
+    };
+  }
+  if (role === "staff") {
+    return {
+      bg: Colors.facultySoft,
+      border: Colors.facultyBorder,
+      fg: Colors.faculty,
+    };
+  }
+  return {
+    bg: Colors.primarySoft,
+    border: Colors.primaryBorder,
+    fg: Colors.primary,
+  };
+}
+
 interface ConversationRowProps {
   conv: ConversationItem;
-  showDmDisabledBadge: boolean;
   latestTickStatus: "sent" | "delivered" | "read" | null;
   onPress: (conv: ConversationItem) => void;
 }
 
 const ConversationRow = React.memo(function ConversationRow({
   conv,
-  showDmDisabledBadge,
   latestTickStatus,
   onPress,
 }: ConversationRowProps) {
@@ -83,33 +158,44 @@ const ConversationRow = React.memo(function ConversationRow({
     conv.latest_message?.created_at || conv.created_at
   );
 
+  const avatarTheme = isBroadcast
+    ? {
+        bg: Colors.goldSoft,
+        border: Colors.goldBorder,
+        fg: Colors.gold,
+      }
+    : isDm
+      ? getRoleAccent(
+          conv.peer?.role ??
+            (conv.peer_account_type === "faculty" ? "staff" : "student")
+        )
+      : {
+          bg: Colors.primarySoft,
+          border: Colors.primaryBorder,
+          fg: Colors.primary,
+        };
+
   return (
     <Pressable
-      style={({ pressed }) => [styles.convCard, pressed && styles.pressed]}
+      style={({ pressed }) => [
+        styles.convCard,
+        pressed && styles.convCardPressed,
+      ]}
       onPress={() => onPress(conv)}
     >
       <View
         style={[
           styles.convIconBox,
-          isBroadcast
-            ? styles.broadcastIconBox
-            : isDm
-              ? styles.dmIconBox
-              : styles.groupIconBox,
+          {
+            backgroundColor: avatarTheme.bg,
+            borderColor: avatarTheme.border,
+          },
         ]}
       >
         <Ionicons
-          name={
-            isBroadcast
-              ? "megaphone"
-              : isDm
-                ? "lock-closed"
-                : "people"
-          }
+          name={isBroadcast ? "megaphone" : isDm ? "lock-closed" : "people"}
           size={20}
-          color={
-            isBroadcast ? "#F59E0B" : isDm ? "#10B981" : "#38BDF8"
-          }
+          color={avatarTheme.fg}
         />
         {isOnlineDm && <View style={styles.onlineDot} />}
       </View>
@@ -127,7 +213,7 @@ const ConversationRow = React.memo(function ConversationRow({
           </Text>
           {conv.is_muted && (
             <Ionicons
-              name="notifications-off"
+              name="notifications-off-outline"
               size={13}
               color={Colors.textMuted}
             />
@@ -151,7 +237,9 @@ const ConversationRow = React.memo(function ConversationRow({
                 }
                 size={14}
                 color={
-                  latestTickStatus === "read" ? "#38BDF8" : Colors.textMuted
+                  latestTickStatus === "read"
+                    ? Colors.emerald
+                    : Colors.textMuted
                 }
               />
             )}
@@ -165,11 +253,6 @@ const ConversationRow = React.memo(function ConversationRow({
               {getConversationPreview(conv)}
             </Text>
           </View>
-          {showDmDisabledBadge && (
-            <View style={styles.dmDisabledPill}>
-              <Text style={styles.dmDisabledPillText}>DMs disabled</Text>
-            </View>
-          )}
           {conv.unread_count > 0 && (
             <View style={styles.unreadBadge}>
               <Text style={styles.unreadBadgeText}>
@@ -185,7 +268,8 @@ const ConversationRow = React.memo(function ConversationRow({
 
 export default function MessagesScreen() {
   const router = useRouter();
-  const { user, setDmEnabledLocal } = useAuth();
+  const insets = useSafeAreaInsets();
+  const { user, setSilenceStudentNotificationsLocal } = useAuth();
 
   const [activeTab, setActiveTab] = useState<InboxTab>("groups");
   const [groups, setGroups] = useState<ConversationItem[]>([]);
@@ -194,8 +278,8 @@ export default function MessagesScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Faculty DM toggle state
-  const [isTogglingDm, setIsTogglingDm] = useState(false);
+  // Faculty quiet-hours toggle state
+  const [isTogglingQuietHours, setIsTogglingQuietHours] = useState(false);
 
   // Compose Modal state
   const [composeOpen, setComposeOpen] = useState(false);
@@ -266,22 +350,6 @@ export default function MessagesScreen() {
 
   useEffect(() => {
     const unsub = chatSocket.subscribe((event) => {
-      if (event.type === "user_dm_status") {
-        setDms((prev) =>
-          prev.map((c) => {
-            if ((c.peer_user_id ?? c.peer?.id) !== event.user_id) return c;
-            return {
-              ...c,
-              peer_dm_enabled: event.dm_enabled,
-              peer: c.peer
-                ? { ...c.peer, dm_enabled: event.dm_enabled }
-                : null,
-            };
-          })
-        );
-        return;
-      }
-
       if (event.type === "presence_update") {
         setDms((prev) =>
           prev.map((c) => {
@@ -472,27 +540,52 @@ export default function MessagesScreen() {
     return () => clearTimeout(timer);
   }, [composeOpen, userSearchText]);
 
-  const handleToggleDm = async (nextVal: boolean) => {
-    if (isTogglingDm) return;
-    setIsTogglingDm(true);
-    setDmEnabledLocal(nextVal);
+  const handleToggleQuietHours = async (nextVal: boolean) => {
+    if (isTogglingQuietHours) return;
+    triggerSelectionHaptic();
+    setIsTogglingQuietHours(true);
+    setSilenceStudentNotificationsLocal(nextVal);
     try {
-      const res = await updateDmSettings(nextVal);
-      setDmEnabledLocal(res.dm_enabled);
-    } catch {
-      setDmEnabledLocal(!nextVal);
+      const res = await updateChatPrivacySettings({
+        silence_student_notifications_after_hours: nextVal,
+      });
+      setSilenceStudentNotificationsLocal(
+        res.silence_student_notifications_after_hours
+      );
+    } catch (err) {
+      setSilenceStudentNotificationsLocal(!nextVal);
+      Alert.alert(
+        "Could Not Update Setting",
+        err instanceof Error
+          ? err.message
+          : "Unable to update after-hours quiet mode right now."
+      );
     } finally {
-      setIsTogglingDm(false);
+      setIsTogglingQuietHours(false);
     }
   };
 
+  const handleTabSwitch = (nextTab: InboxTab) => {
+    if (nextTab === activeTab) return;
+    triggerSelectionHaptic();
+    setActiveTab(nextTab);
+  };
+
   const openComposeModal = () => {
+    triggerLightHaptic();
     setComposeMode(activeTab === "dms" ? "dm" : "group");
     setGroupTitle("");
     setUserSearchText("");
     setSelectedMembers([]);
     setComposeError(null);
     setComposeOpen(true);
+  };
+
+  const handleComposeModeSwitch = (mode: ComposeMode) => {
+    if (mode === composeMode) return;
+    triggerSelectionHaptic();
+    setComposeMode(mode);
+    setComposeError(null);
   };
 
   const navigateToConversation = useCallback(
@@ -512,8 +605,6 @@ export default function MessagesScreen() {
             (conv.peer?.role && conv.peer.role !== "student"
               ? "faculty"
               : "student"),
-          peer_dm_enabled:
-            (conv.peer_dm_enabled ?? conv.peer?.dm_enabled ?? true) ? "1" : "0",
           peer_is_online: conv.peer_is_online ? "1" : "0",
           peer_last_read_at: conv.peer_last_read_at || "",
         },
@@ -543,6 +634,7 @@ export default function MessagesScreen() {
   };
 
   const toggleMemberSelection = (target: UserSearchResult) => {
+    triggerSelectionHaptic();
     setSelectedMembers((prev) =>
       prev.some((m) => m.id === target.id)
         ? prev.filter((m) => m.id !== target.id)
@@ -551,6 +643,7 @@ export default function MessagesScreen() {
   };
 
   const handleCreateGroupOrBroadcast = async () => {
+    triggerLightHaptic();
     setComposeError(null);
     const trimmedTitle = groupTitle.trim();
     if (!trimmedTitle) {
@@ -595,16 +688,8 @@ export default function MessagesScreen() {
 
   const convKeyExtractor = useCallback((item: ConversationItem) => item.id, []);
 
-  const isStudentUser = user?.account_type === "student";
-
   const renderConversationRow = useCallback(
     ({ item }: { item: ConversationItem }) => {
-      const isFacultyPeer =
-        item.peer_account_type === "faculty" ||
-        (item.peer?.role !== undefined && item.peer.role !== "student");
-      const peerDmDisabled =
-        item.peer_dm_enabled === false || item.peer?.dm_enabled === false;
-
       let latestTickStatus: "sent" | "delivered" | "read" | null = null;
       const latest = item.latest_message;
       if (
@@ -630,15 +715,12 @@ export default function MessagesScreen() {
       return (
         <ConversationRow
           conv={item}
-          showDmDisabledBadge={Boolean(
-            isStudentUser && item.type === "dm" && isFacultyPeer && peerDmDisabled
-          )}
           latestTickStatus={latestTickStatus}
           onPress={navigateToConversation}
         />
       );
     },
-    [isStudentUser, user?.id, navigateToConversation]
+    [user?.id, navigateToConversation]
   );
 
   const handleRefresh = useCallback(() => {
@@ -647,35 +729,47 @@ export default function MessagesScreen() {
   }, [activeTab, loadConversations]);
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.headerTitleRow}>
           <Text style={styles.headerTitle}>Messages</Text>
+          <View style={styles.headerDot} />
         </View>
         <View style={styles.headerActions}>
           {isSuperAdmin && (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Moderation reports"
               style={({ pressed }) => [
                 styles.reportsButton,
-                pressed && styles.pressed,
+                pressed && styles.reportsButtonPressed,
               ]}
-              onPress={() => router.push("/moderation-reports")}
+              onPress={() => {
+                triggerLightHaptic();
+                router.push("/moderation-reports");
+              }}
               hitSlop={8}
             >
-              <Ionicons name="shield-half" size={15} color="#F43F5E" />
+              <Ionicons name="shield-half" size={14} color={Colors.rose} />
               <Text style={styles.reportsButtonText}>Reports</Text>
             </Pressable>
           )}
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="New conversation"
             style={({ pressed }) => [
               styles.composeButton,
-              pressed && styles.pressed,
+              pressed && styles.composeButtonPressed,
             ]}
             onPress={openComposeModal}
             hitSlop={8}
           >
-            <Ionicons name="create-outline" size={20} color="#38BDF8" />
+            <Ionicons
+              name="create-outline"
+              size={19}
+              color={Colors.textPrimary}
+            />
           </Pressable>
         </View>
       </View>
@@ -683,74 +777,115 @@ export default function MessagesScreen() {
       {/* Top Segmented Control */}
       <View style={styles.segmentedWrapper}>
         <Pressable
-          style={[
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeTab === "groups" }}
+          style={({ pressed }) => [
             styles.segmentButton,
             activeTab === "groups" && styles.segmentButtonActive,
+            pressed && activeTab !== "groups" && styles.segmentButtonPressed,
           ]}
-          onPress={() => setActiveTab("groups")}
+          onPress={() => handleTabSwitch("groups")}
         >
           <Ionicons
             name="people-outline"
-            size={16}
-            color={activeTab === "groups" ? "#0A0F1D" : "#94A3B8"}
+            size={15}
+            color={
+              activeTab === "groups" ? Colors.textPrimary : Colors.textSecondary
+            }
           />
           <Text
             style={[
               styles.segmentText,
               activeTab === "groups" && styles.segmentTextActive,
             ]}
+            numberOfLines={1}
           >
             Groups & Broadcasts
           </Text>
         </Pressable>
 
         <Pressable
-          style={[
+          accessibilityRole="tab"
+          accessibilityState={{ selected: activeTab === "dms" }}
+          style={({ pressed }) => [
             styles.segmentButton,
             activeTab === "dms" && styles.segmentButtonActive,
+            pressed && activeTab !== "dms" && styles.segmentButtonPressed,
           ]}
-          onPress={() => setActiveTab("dms")}
+          onPress={() => handleTabSwitch("dms")}
         >
           <Ionicons
             name="lock-closed-outline"
-            size={15}
-            color={activeTab === "dms" ? "#0A0F1D" : "#94A3B8"}
+            size={14}
+            color={
+              activeTab === "dms" ? Colors.textPrimary : Colors.textSecondary
+            }
           />
           <Text
             style={[
               styles.segmentText,
               activeTab === "dms" && styles.segmentTextActive,
             ]}
+            numberOfLines={1}
           >
             Direct Messages
           </Text>
         </Pressable>
       </View>
 
-      {/* Faculty DM Control Bar */}
+      {/* Faculty After-Hours Quiet Mode Bar */}
       {activeTab === "dms" && isFacultyOnly && (
-        <View style={styles.facultyToggleBar}>
+        <Animated.View
+          entering={bannerEnter}
+          exiting={bannerExit}
+          style={styles.facultyToggleBar}
+        >
+          <View
+            style={[
+              styles.facultyToggleIconTile,
+              user?.silence_student_notifications_after_hours &&
+                styles.facultyToggleIconTileActive,
+            ]}
+          >
+            <Ionicons
+              name={
+                user?.silence_student_notifications_after_hours
+                  ? "moon-outline"
+                  : "notifications-outline"
+              }
+              size={18}
+              color={
+                user?.silence_student_notifications_after_hours
+                  ? Colors.faculty
+                  : Colors.primary
+              }
+            />
+          </View>
           <View style={styles.facultyToggleTextWrap}>
-            <Text style={styles.facultyToggleTitle}>Allow Student DMs</Text>
+            <Text style={styles.facultyToggleTitle}>
+              After-Hours Quiet Mode
+            </Text>
             <Text style={styles.facultyToggleSub}>
-              {user?.dm_enabled
-                ? "Students can start new DMs with you"
-                : "New student DM requests are blocked"}
+              {user?.silence_student_notifications_after_hours
+                ? "Student alerts silenced outside Mon–Fri, 9 AM – 5 PM IST"
+                : "Student notifications delivered anytime"}
             </Text>
           </View>
           <Switch
-            value={Boolean(user?.dm_enabled)}
-            onValueChange={handleToggleDm}
-            disabled={isTogglingDm}
-            trackColor={{ false: "#1E293B", true: "rgba(56, 189, 248, 0.4)" }}
-            thumbColor={user?.dm_enabled ? "#38BDF8" : "#64748B"}
+            accessibilityLabel="After-Hours Quiet Mode"
+            value={Boolean(user?.silence_student_notifications_after_hours)}
+            onValueChange={handleToggleQuietHours}
+            disabled={isTogglingQuietHours}
+            trackColor={{ false: Colors.border, true: Colors.faculty }}
+            thumbColor={Colors.card}
+            ios_backgroundColor={Colors.border}
           />
-        </View>
+        </Animated.View>
       )}
 
       {/* Search Bar */}
       <View style={styles.searchContainer}>
-        <Ionicons name="search-outline" size={18} color="#64748B" />
+        <Ionicons name="search-outline" size={17} color={Colors.textMuted} />
         <TextInput
           style={styles.searchInput}
           placeholder={
@@ -758,13 +893,19 @@ export default function MessagesScreen() {
               ? "Filter groups or broadcasts..."
               : "Filter direct messages..."
           }
-          placeholderTextColor="#64748B"
+          placeholderTextColor={Colors.textMuted}
           value={searchQuery}
           onChangeText={setSearchQuery}
+          returnKeyType="search"
         />
         {searchQuery.length > 0 && (
-          <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
-            <Ionicons name="close-circle" size={16} color="#64748B" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+            onPress={() => setSearchQuery("")}
+            hitSlop={8}
+          >
+            <Ionicons name="close-circle" size={16} color={Colors.textMuted} />
           </Pressable>
         )}
       </View>
@@ -772,7 +913,7 @@ export default function MessagesScreen() {
       {/* Conversations List */}
       {isLoading && filteredList.length === 0 ? (
         <View style={styles.centeredBox}>
-          <ActivityIndicator size="small" color="#38BDF8" />
+          <ActivityIndicator size="small" color={Colors.primary} />
           <Text style={styles.loadingText}>Syncing conversations...</Text>
         </View>
       ) : (
@@ -782,6 +923,7 @@ export default function MessagesScreen() {
           renderItem={renderConversationRow}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           removeClippedSubviews={Platform.OS !== "web"}
           maxToRenderPerBatch={15}
           windowSize={7}
@@ -790,21 +932,25 @@ export default function MessagesScreen() {
             <RefreshControl
               refreshing={isRefreshing}
               onRefresh={handleRefresh}
-              tintColor="#38BDF8"
+              tintColor={Colors.primary}
+              colors={[Colors.primary]}
+              progressBackgroundColor={Colors.card}
             />
           }
           ListEmptyComponent={
-            <View style={styles.emptyContainer}>
-              <View style={styles.emptyIconCircle}>
-                <Ionicons
-                  name={
-                    activeTab === "groups"
-                      ? "megaphone-outline"
-                      : "lock-closed-outline"
-                  }
-                  size={34}
-                  color="#38BDF8"
-                />
+            <Animated.View entering={emptyEnter} style={styles.emptyContainer}>
+              <View style={styles.emptyHalo}>
+                <View style={styles.emptyIconTile}>
+                  <Ionicons
+                    name={
+                      activeTab === "groups"
+                        ? "megaphone-outline"
+                        : "lock-closed-outline"
+                    }
+                    size={30}
+                    color={Colors.primary}
+                  />
+                </View>
               </View>
               <Text style={styles.emptyTitle}>
                 {activeTab === "groups"
@@ -816,227 +962,325 @@ export default function MessagesScreen() {
                   ? "Create a class group or wait for official faculty broadcasts."
                   : "Tap the compose button above to start an encrypted conversation."}
               </Text>
-            </View>
+            </Animated.View>
           }
         />
       )}
 
-      {/* New Chat / New Group Modal */}
+      {/* New Chat / New Group Sheet */}
       <Modal
         visible={composeOpen}
+        transparent
         animationType="slide"
-        presentationStyle="pageSheet"
+        statusBarTranslucent
         onRequestClose={() => setComposeOpen(false)}
       >
-        <SafeAreaView style={styles.modalSafeArea}>
+        <View style={styles.modalBackdrop}>
+          <Pressable
+            style={styles.modalScrimPress}
+            onPress={() => setComposeOpen(false)}
+          />
           <KeyboardAvoidingView
-            style={styles.flexOne}
+            style={styles.modalSheetWrap}
             behavior={Platform.OS === "ios" ? "padding" : "height"}
           >
-            <View style={styles.modalHeader}>
-              <Pressable onPress={() => setComposeOpen(false)} hitSlop={8}>
-                <Text style={styles.modalCancelText}>Cancel</Text>
-              </Pressable>
-              <Text style={styles.modalTitle}>New Conversation</Text>
-              {composeMode !== "dm" ? (
+            <View
+              style={[
+                styles.modalSheet,
+                { paddingBottom: Math.max(insets.bottom, 14) },
+              ]}
+            >
+              <View style={styles.sheetHandle} />
+
+              <View style={styles.modalHeader}>
                 <Pressable
-                  onPress={handleCreateGroupOrBroadcast}
-                  disabled={composeSubmitting}
-                  style={styles.createPillBtn}
+                  onPress={() => setComposeOpen(false)}
+                  hitSlop={8}
+                  style={styles.modalHeaderSide}
                 >
-                  {composeSubmitting ? (
-                    <ActivityIndicator size="small" color="#0A0F1D" />
-                  ) : (
-                    <Text style={styles.createPillText}>Create</Text>
-                  )}
+                  <Text style={styles.modalCancelText}>Cancel</Text>
                 </Pressable>
-              ) : (
-                <View style={{ width: 52 }} />
-              )}
-            </View>
+                <Text style={styles.modalTitle}>New Conversation</Text>
+                {composeMode !== "dm" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Create conversation"
+                    onPress={handleCreateGroupOrBroadcast}
+                    disabled={composeSubmitting}
+                    style={({ pressed }) => [
+                      styles.createPillBtn,
+                      pressed && styles.createPillBtnPressed,
+                      composeSubmitting && styles.btnDisabled,
+                    ]}
+                  >
+                    {composeSubmitting ? (
+                      <ActivityIndicator
+                        size="small"
+                        color={Colors.inkOnDark}
+                      />
+                    ) : (
+                      <Text style={styles.createPillText}>Create</Text>
+                    )}
+                  </Pressable>
+                ) : (
+                  <View style={styles.modalHeaderSpacer} />
+                )}
+              </View>
 
-            <View style={styles.composeModeRow}>
-              <Pressable
-                style={[
-                  styles.modeChip,
-                  composeMode === "dm" && styles.modeChipActive,
-                ]}
-                onPress={() => {
-                  setComposeMode("dm");
-                  setComposeError(null);
-                }}
-              >
-                <Text
-                  style={[
-                    styles.modeChipText,
-                    composeMode === "dm" && styles.modeChipTextActive,
-                  ]}
-                >
-                  Direct Message
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={[
-                  styles.modeChip,
-                  composeMode === "group" && styles.modeChipActive,
-                ]}
-                onPress={() => {
-                  setComposeMode("group");
-                  setComposeError(null);
-                }}
-              >
-                <Text
-                  style={[
-                    styles.modeChipText,
-                    composeMode === "group" && styles.modeChipTextActive,
-                  ]}
-                >
-                  Group
-                </Text>
-              </Pressable>
-
-              {isFacultyOrAdmin && (
+              <View style={styles.composeModeRow}>
                 <Pressable
-                  style={[
+                  style={({ pressed }) => [
                     styles.modeChip,
-                    composeMode === "broadcast" && styles.modeChipActive,
+                    composeMode === "dm" && styles.modeChipActive,
+                    pressed && composeMode !== "dm" && styles.chipPressed,
                   ]}
-                  onPress={() => {
-                    setComposeMode("broadcast");
-                    setComposeError(null);
-                  }}
+                  onPress={() => handleComposeModeSwitch("dm")}
                 >
                   <Text
                     style={[
                       styles.modeChipText,
-                      composeMode === "broadcast" && styles.modeChipTextActive,
+                      composeMode === "dm" && styles.modeChipTextActive,
                     ]}
                   >
-                    Broadcast
+                    Direct Message
                   </Text>
                 </Pressable>
-              )}
-            </View>
 
-            {composeError && (
-              <View style={[styles.errorBanner, { marginHorizontal: 18 }]}>
-                <Ionicons name="alert-circle" size={16} color="#EF4444" />
-                <Text style={styles.errorBannerText}>{composeError}</Text>
-              </View>
-            )}
-
-            {composeMode !== "dm" && (
-              <View style={{ paddingHorizontal: 18, paddingTop: 10, gap: 8 }}>
-                <TextInput
-                  style={styles.modalInput}
-                  placeholder={
-                    composeMode === "broadcast"
-                      ? "Broadcast channel title (e.g. SOET Notices)"
-                      : "Group name (e.g. TY CSE Project)"
-                  }
-                  placeholderTextColor="#64748B"
-                  value={groupTitle}
-                  onChangeText={setGroupTitle}
-                />
-                {selectedMembers.length > 0 && (
-                  <Text style={styles.selectedCountText}>
-                    {selectedMembers.length} member
-                    {selectedMembers.length === 1 ? "" : "s"} selected
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.modeChip,
+                    composeMode === "group" && styles.modeChipActive,
+                    pressed && composeMode !== "group" && styles.chipPressed,
+                  ]}
+                  onPress={() => handleComposeModeSwitch("group")}
+                >
+                  <Text
+                    style={[
+                      styles.modeChipText,
+                      composeMode === "group" && styles.modeChipTextActive,
+                    ]}
+                  >
+                    Group
                   </Text>
+                </Pressable>
+
+                {isFacultyOrAdmin && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.modeChip,
+                      composeMode === "broadcast" && styles.modeChipActive,
+                      pressed &&
+                        composeMode !== "broadcast" &&
+                        styles.chipPressed,
+                    ]}
+                    onPress={() => handleComposeModeSwitch("broadcast")}
+                  >
+                    <Text
+                      style={[
+                        styles.modeChipText,
+                        composeMode === "broadcast" &&
+                          styles.modeChipTextActive,
+                      ]}
+                    >
+                      Broadcast
+                    </Text>
+                  </Pressable>
                 )}
               </View>
-            )}
 
-            <View style={[styles.searchContainer, { marginTop: 12 }]}>
-              <Ionicons name="search-outline" size={18} color="#64748B" />
-              <TextInput
-                style={styles.searchInput}
-                placeholder="Search by name, email, or PRN..."
-                placeholderTextColor="#64748B"
-                value={userSearchText}
-                onChangeText={setUserSearchText}
-              />
-            </View>
-
-            <ScrollView
-              contentContainerStyle={styles.userListContent}
-              keyboardShouldPersistTaps="handled"
-            >
-              {searchingUsers ? (
-                <ActivityIndicator
-                  size="small"
-                  color="#38BDF8"
-                  style={{ marginTop: 20 }}
-                />
-              ) : userResults.length === 0 ? (
-                <Text style={styles.emptySearchText}>
-                  No matching campus members found.
-                </Text>
-              ) : (
-                userResults.map((target) => {
-                  const isSelected = selectedMembers.some(
-                    (m) => m.id === target.id
-                  );
-                  const dmBlocked =
-                    composeMode === "dm" &&
-                    user?.role === "student" &&
-                    (target.role === "staff" || target.role === "head") &&
-                    !target.dm_enabled;
-
-                  return (
-                    <Pressable
-                      key={target.id}
-                      style={({ pressed }) => [
-                        styles.userRow,
-                        isSelected && styles.userRowSelected,
-                        pressed && styles.pressed,
-                      ]}
-                      disabled={composeSubmitting}
-                      onPress={() => {
-                        if (composeMode === "dm") {
-                          void handleSelectDmUser(target);
-                        } else {
-                          toggleMemberSelection(target);
-                        }
-                      }}
-                    >
-                      <View style={styles.userRowLeft}>
-                        <Text style={styles.userRowName}>{target.name}</Text>
-                        <Text style={styles.userRowEmail}>
-                          {target.email} • {target.role.toUpperCase()}
-                        </Text>
-                      </View>
-                      <View style={styles.userRowRight}>
-                        {dmBlocked ? (
-                          <View style={styles.dmOffBadge}>
-                            <Text style={styles.dmOffBadgeText}>DMs off</Text>
-                          </View>
-                        ) : composeMode === "dm" ? (
-                          <Ionicons
-                            name="chatbubble-outline"
-                            size={18}
-                            color="#38BDF8"
-                          />
-                        ) : (
-                          <Ionicons
-                            name={
-                              isSelected
-                                ? "checkmark-circle"
-                                : "ellipse-outline"
-                            }
-                            size={22}
-                            color={isSelected ? "#38BDF8" : "#475569"}
-                          />
-                        )}
-                      </View>
-                    </Pressable>
-                  );
-                })
+              {composeError && (
+                <Animated.View
+                  entering={bannerEnter}
+                  exiting={bannerExit}
+                  style={styles.errorBanner}
+                >
+                  <Ionicons
+                    name="alert-circle"
+                    size={16}
+                    color={Colors.danger}
+                  />
+                  <Text selectable style={styles.errorBannerText}>
+                    {composeError}
+                  </Text>
+                </Animated.View>
               )}
-            </ScrollView>
+
+              {composeMode !== "dm" && (
+                <View style={styles.groupTitleSection}>
+                  <TextInput
+                    style={styles.modalInput}
+                    placeholder={
+                      composeMode === "broadcast"
+                        ? "Broadcast channel title (e.g. SOET Notices)"
+                        : "Group name (e.g. TY CSE Project)"
+                    }
+                    placeholderTextColor={Colors.textMuted}
+                    value={groupTitle}
+                    onChangeText={setGroupTitle}
+                  />
+                  {selectedMembers.length > 0 && (
+                    <Text style={styles.selectedCountText}>
+                      {selectedMembers.length} member
+                      {selectedMembers.length === 1 ? "" : "s"} selected
+                    </Text>
+                  )}
+                </View>
+              )}
+
+              <View style={styles.modalSearchContainer}>
+                <Ionicons
+                  name="search-outline"
+                  size={17}
+                  color={Colors.textMuted}
+                />
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Search by name, email, or PRN..."
+                  placeholderTextColor={Colors.textMuted}
+                  value={userSearchText}
+                  onChangeText={setUserSearchText}
+                  returnKeyType="search"
+                />
+                {userSearchText.length > 0 && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear member search"
+                    onPress={() => setUserSearchText("")}
+                    hitSlop={8}
+                  >
+                    <Ionicons
+                      name="close-circle"
+                      size={16}
+                      color={Colors.textMuted}
+                    />
+                  </Pressable>
+                )}
+              </View>
+
+              <ScrollView
+                style={styles.userListScroll}
+                contentContainerStyle={styles.userListContent}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
+              >
+                {searchingUsers ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={Colors.primary}
+                    style={styles.searchSpinner}
+                  />
+                ) : userResults.length === 0 ? (
+                  <Text style={styles.emptySearchText}>
+                    No matching campus members found.
+                  </Text>
+                ) : (
+                  userResults.map((target) => {
+                    const isSelected = selectedMembers.some(
+                      (m) => m.id === target.id
+                    );
+                    const roleAccent = getRoleAccent(target.role);
+
+                    return (
+                      <Pressable
+                        key={target.id}
+                        style={({ pressed }) => [
+                          styles.userRow,
+                          isSelected && styles.userRowSelected,
+                          pressed && styles.userRowPressed,
+                        ]}
+                        disabled={composeSubmitting}
+                        onPress={() => {
+                          if (composeMode === "dm") {
+                            void handleSelectDmUser(target);
+                          } else {
+                            toggleMemberSelection(target);
+                          }
+                        }}
+                      >
+                        <View
+                          style={[
+                            styles.userAvatar,
+                            {
+                              backgroundColor: roleAccent.bg,
+                              borderColor: roleAccent.border,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.userAvatarInitial,
+                              { color: roleAccent.fg },
+                            ]}
+                          >
+                            {(target.name || target.email || "?")
+                              .trim()
+                              .charAt(0)
+                              .toUpperCase()}
+                          </Text>
+                        </View>
+
+                        <View style={styles.userRowLeft}>
+                          <Text style={styles.userRowName} numberOfLines={1}>
+                            {target.name}
+                          </Text>
+                          <View style={styles.userMetaRow}>
+                            <Text
+                              selectable
+                              style={styles.userRowEmail}
+                              numberOfLines={1}
+                            >
+                              {target.email}
+                            </Text>
+                            <View
+                              style={[
+                                styles.roleBadge,
+                                {
+                                  backgroundColor: roleAccent.bg,
+                                  borderColor: roleAccent.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.roleBadgeText,
+                                  { color: roleAccent.fg },
+                                ]}
+                              >
+                                {target.role.replace("_", " ").toUpperCase()}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
+
+                        <View style={styles.userRowRight}>
+                          {composeMode === "dm" ? (
+                            <Ionicons
+                              name="chatbubble-outline"
+                              size={18}
+                              color={Colors.primary}
+                            />
+                          ) : (
+                            <Ionicons
+                              name={
+                                isSelected
+                                  ? "checkmark-circle"
+                                  : "ellipse-outline"
+                              }
+                              size={22}
+                              color={
+                                isSelected ? Colors.faculty : Colors.textMuted
+                              }
+                            />
+                          )}
+                        </View>
+                      </Pressable>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
           </KeyboardAvoidingView>
-        </SafeAreaView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -1047,59 +1291,32 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: Colors.bg,
   },
-  flexOne: {
-    flex: 1,
-  },
-  pressed: {
-    opacity: 0.82,
-    transform: [{ scale: 0.99 }],
-  },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 18,
     paddingTop: 10,
-    paddingBottom: 10,
-  },
-  headerTitle: {
-    fontSize: 24,
-    fontWeight: "700",
-    color: Colors.textPrimary,
-    letterSpacing: -0.4,
+    paddingBottom: 12,
   },
   headerTitleRow: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
+    alignItems: "flex-end",
+    gap: 4,
     flex: 1,
   },
-  backupPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 10,
-    borderWidth: 1,
+  headerTitle: {
+    fontSize: 26,
+    fontWeight: "800",
+    color: Colors.textPrimary,
+    letterSpacing: -0.5,
   },
-  backupPillPending: {
-    backgroundColor: "rgba(245, 158, 11, 0.12)",
-    borderColor: "rgba(245, 158, 11, 0.3)",
-  },
-  backupPillActive: {
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-    borderColor: "rgba(16, 185, 129, 0.3)",
-  },
-  backupPillText: {
-    fontSize: 11,
-    fontWeight: "600",
-  },
-  backupPillTextPending: {
-    color: "#FDE68A",
-  },
-  backupPillTextActive: {
-    color: "#10B981",
+  headerDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 1.5,
+    backgroundColor: Colors.primaryBright,
+    marginBottom: 6,
   },
   headerActions: {
     flexDirection: "row",
@@ -1110,37 +1327,48 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: "rgba(244, 63, 94, 0.12)",
+    backgroundColor: Colors.roseSoft,
     borderWidth: 1,
-    borderColor: "rgba(244, 63, 94, 0.3)",
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 12,
+    borderColor: Colors.roseBorder,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
+  },
+  reportsButtonPressed: {
+    opacity: 0.78,
   },
   reportsButtonText: {
     fontSize: 12,
-    fontWeight: "600",
-    color: "#F43F5E",
+    fontWeight: "700",
+    color: Colors.rose,
   },
   composeButton: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: Colors.card,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: 1,
     borderColor: Colors.border,
+    boxShadow:
+      "0 4px 12px rgba(66, 27, 14, 0.08), 0 1px 3px rgba(66, 27, 14, 0.05)",
+  },
+  composeButtonPressed: {
+    backgroundColor: Colors.cardHover,
+    opacity: 0.9,
   },
   segmentedWrapper: {
     flexDirection: "row",
-    backgroundColor: Colors.card,
+    backgroundColor: Colors.cardMuted,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
     padding: 4,
     marginHorizontal: 18,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: Colors.borderSubtle,
     gap: 4,
   },
   segmentButton: {
@@ -1150,10 +1378,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     paddingVertical: 9,
+    paddingHorizontal: 8,
     borderRadius: Radii.sm,
+    borderCurve: "continuous",
   },
   segmentButtonActive: {
-    backgroundColor: Colors.primary,
+    backgroundColor: Colors.card,
+    boxShadow:
+      "0 2px 6px rgba(66, 27, 14, 0.08), 0 1px 2px rgba(66, 27, 14, 0.04)",
+  },
+  segmentButtonPressed: {
+    opacity: 0.72,
   },
   segmentText: {
     fontSize: 12,
@@ -1161,70 +1396,69 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
   },
   segmentTextActive: {
-    color: Colors.inkOnAccent,
+    color: Colors.textPrimary,
     fontWeight: "700",
   },
   facultyToggleBar: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 14,
-    marginHorizontal: 18,
-    marginBottom: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  facultyToggleTextWrap: {
-    flex: 1,
-    marginRight: 10,
-  },
-  facultyToggleTitle: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#F8FAFC",
-  },
-  facultyToggleSub: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginTop: 1,
-  },
-  unlockBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(245, 158, 11, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(245, 158, 11, 0.3)",
-    borderRadius: 12,
+    borderColor: Colors.border,
+    borderRadius: Radii.lg,
+    borderCurve: "continuous",
     marginHorizontal: 18,
     marginBottom: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
+    gap: 10,
+    ...CardElevation,
   },
-  unlockBannerText: {
+  facultyToggleIconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  facultyToggleIconTileActive: {
+    backgroundColor: Colors.facultySoft,
+    borderColor: Colors.facultyBorder,
+  },
+  facultyToggleTextWrap: {
     flex: 1,
-    fontSize: 12,
-    color: "#FDE68A",
-    fontWeight: "500",
+    marginRight: 4,
+  },
+  facultyToggleTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Colors.textPrimary,
+  },
+  facultyToggleSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 1,
   },
   searchContainer: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.borderSubtle,
     marginHorizontal: 18,
-    borderRadius: 12,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
     paddingHorizontal: 12,
     height: 44,
     gap: 8,
   },
   searchInput: {
     flex: 1,
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
     fontSize: 14,
   },
   listContent: {
@@ -1243,73 +1477,85 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     fontSize: 13,
-    color: "#94A3B8",
+    color: Colors.textSecondary,
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
   },
   emptyContainer: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 28,
-    paddingTop: 50,
+    paddingHorizontal: 32,
+    paddingTop: 48,
   },
-  emptyIconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 22,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
-    borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+  emptyHalo: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: Colors.primarySoft,
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 14,
+    marginBottom: 16,
+  },
+  emptyIconTile: {
+    width: 62,
+    height: 62,
+    borderRadius: 20,
+    borderCurve: "continuous",
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
+    justifyContent: "center",
+    ...CardElevation,
   },
   emptyTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
     marginBottom: 6,
+    letterSpacing: -0.2,
   },
   emptySubtitle: {
-    fontSize: 13,
-    color: "#94A3B8",
+    fontSize: 13.5,
+    color: Colors.textSecondary,
     textAlign: "center",
-    lineHeight: 19,
+    lineHeight: 20,
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
   },
   convCard: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: Colors.border,
+    borderColor: Colors.borderSubtle,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
     padding: 13,
     gap: 12,
     ...CardElevation,
+  },
+  convCardPressed: {
+    backgroundColor: Colors.cardHover,
   },
   convIconBox: {
     width: 46,
     height: 46,
     borderRadius: Radii.md,
+    borderCurve: "continuous",
+    borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  groupIconBox: {
-    backgroundColor: Colors.primarySoft,
-  },
-  broadcastIconBox: {
-    backgroundColor: Colors.goldSoft,
-  },
-  dmIconBox: {
-    backgroundColor: Colors.emeraldSoft,
-  },
   onlineDot: {
     position: "absolute",
-    right: -2,
-    bottom: -2,
+    right: -3,
+    bottom: -3,
     width: 12,
     height: 12,
     borderRadius: 6,
-    backgroundColor: "#10B981",
+    backgroundColor: Colors.emerald,
     borderWidth: 2,
     borderColor: Colors.card,
   },
@@ -1338,7 +1584,7 @@ const styles = StyleSheet.create({
   },
   convTimeUnread: {
     color: Colors.primary,
-    fontWeight: "600",
+    fontWeight: "700",
   },
   convBottomRow: {
     flexDirection: "row",
@@ -1359,23 +1605,10 @@ const styles = StyleSheet.create({
   },
   convPreviewUnread: {
     color: Colors.textPrimary,
-    fontWeight: "500",
-  },
-  dmDisabledPill: {
-    backgroundColor: Colors.cardMuted,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  dmDisabledPillText: {
-    fontSize: 10,
     fontWeight: "600",
-    color: Colors.textMuted,
   },
   unreadBadge: {
-    backgroundColor: "#38BDF8",
+    backgroundColor: Colors.primaryBright,
     minWidth: 22,
     height: 22,
     borderRadius: 11,
@@ -1385,129 +1618,89 @@ const styles = StyleSheet.create({
   },
   unreadBadgeText: {
     fontSize: 11,
-    fontWeight: "700",
-    color: "#0A0F1D",
+    fontWeight: "800",
+    color: Colors.inkOnAccent,
   },
-  // Modals
-  modalSafeArea: {
+  // Compose sheet modal
+  modalBackdrop: {
     flex: 1,
-    backgroundColor: "#0A0F1D",
+    backgroundColor: Colors.scrim,
+    justifyContent: "flex-end",
+  },
+  modalScrimPress: {
+    flex: 1,
+  },
+  modalSheetWrap: {
+    width: "100%",
+    maxHeight: "88%",
+  },
+  modalSheet: {
+    backgroundColor: Colors.bgElevated,
+    borderTopLeftRadius: Radii.xl + 4,
+    borderTopRightRadius: Radii.xl + 4,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: Colors.border,
+    maxHeight: "100%",
+    overflow: "hidden",
+    boxShadow: "0 -10px 30px rgba(66, 27, 14, 0.14)",
+  },
+  sheetHandle: {
+    alignSelf: "center",
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: Colors.border,
+    marginTop: 10,
+    marginBottom: 4,
   },
   modalHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 18,
-    paddingVertical: 14,
+    paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+    borderBottomColor: Colors.borderSubtle,
+  },
+  modalHeaderSide: {
+    minWidth: 64,
+  },
+  modalHeaderSpacer: {
+    width: 64,
   },
   modalCancelText: {
     fontSize: 15,
-    color: "#94A3B8",
-    fontWeight: "500",
+    color: Colors.textSecondary,
+    fontWeight: "600",
   },
   modalTitle: {
     fontSize: 16,
-    fontWeight: "700",
-    color: "#F8FAFC",
+    fontWeight: "800",
+    color: Colors.textPrimary,
+    letterSpacing: -0.2,
   },
-  modalBody: {
-    padding: 20,
-    gap: 18,
-  },
-  e2eeHero: {
-    alignItems: "center",
-    gap: 8,
+  createPillBtn: {
+    backgroundColor: Colors.faculty,
+    paddingHorizontal: 15,
     paddingVertical: 8,
-  },
-  e2eeHeroIcon: {
-    width: 60,
-    height: 60,
-    borderRadius: 20,
-    backgroundColor: "rgba(16, 185, 129, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.3)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 4,
-  },
-  e2eeHeroTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#F8FAFC",
-    textAlign: "center",
-  },
-  e2eeHeroDesc: {
-    fontSize: 13,
-    color: "#94A3B8",
-    textAlign: "center",
-    lineHeight: 19,
-  },
-  errorBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
-    borderWidth: 1,
-    borderColor: "rgba(239, 68, 68, 0.35)",
-    borderRadius: 12,
-    padding: 12,
-  },
-  errorBannerText: {
-    flex: 1,
-    fontSize: 13,
-    color: "#FCA5A5",
-  },
-  inputGroup: {
-    gap: 6,
-  },
-  inputLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#CBD5E1",
-  },
-  modalInput: {
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 14,
-    color: "#F8FAFC",
-  },
-  primaryBtn: {
-    backgroundColor: "#38BDF8",
-    borderRadius: 14,
-    height: 48,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
+    minWidth: 68,
     alignItems: "center",
     justifyContent: "center",
   },
-  disabledBtn: {
+  createPillBtnPressed: {
+    backgroundColor: Colors.espressoPressed,
+  },
+  btnDisabled: {
     opacity: 0.6,
   },
-  primaryBtnText: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#0A0F1D",
-  },
-  comingSoonRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    backgroundColor: "#111827",
-    opacity: 0.65,
-  },
-  comingSoonText: {
+  createPillText: {
     fontSize: 13,
-    color: "#94A3B8",
-    fontWeight: "500",
+    fontWeight: "700",
+    color: Colors.inkOnDark,
   },
   composeModeRow: {
     flexDirection: "row",
@@ -1516,94 +1709,170 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   modeChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: "#111827",
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.borderSubtle,
   },
   modeChipActive: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    borderColor: "#38BDF8",
+    backgroundColor: Colors.faculty,
+    borderColor: Colors.faculty,
+  },
+  chipPressed: {
+    opacity: 0.78,
   },
   modeChipText: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   modeChipTextActive: {
-    color: "#38BDF8",
-  },
-  createPillBtn: {
-    backgroundColor: "#38BDF8",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 10,
-    minWidth: 64,
-    alignItems: "center",
-  },
-  createPillText: {
-    fontSize: 13,
+    color: Colors.inkOnDark,
     fontWeight: "700",
-    color: "#0A0F1D",
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    padding: 12,
+    marginHorizontal: 18,
+    marginTop: 10,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 13,
+    color: Colors.danger,
+    fontWeight: "500",
+  },
+  groupTitleSection: {
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    gap: 8,
+  },
+  modalInput: {
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    color: Colors.textPrimary,
   },
   selectedCountText: {
     fontSize: 12,
-    color: "#38BDF8",
-    fontWeight: "600",
+    color: Colors.primary,
+    fontWeight: "700",
   },
-  userListContent: {
-    padding: 18,
+  modalSearchContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: Colors.cardMuted,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    marginHorizontal: 18,
+    marginTop: 12,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    paddingHorizontal: 12,
+    height: 44,
     gap: 8,
   },
+  userListScroll: {
+    maxHeight: 380,
+  },
+  userListContent: {
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    paddingBottom: 16,
+    gap: 8,
+  },
+  searchSpinner: {
+    marginTop: 24,
+  },
   emptySearchText: {
-    fontSize: 13,
-    color: "#64748B",
+    fontSize: 13.5,
+    color: Colors.textMuted,
     textAlign: "center",
     marginTop: 24,
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
   },
   userRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#111827",
+    backgroundColor: Colors.card,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 14,
-    padding: 13,
-    gap: 10,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.lg,
+    borderCurve: "continuous",
+    padding: 12,
+    gap: 11,
   },
   userRowSelected: {
-    borderColor: "#38BDF8",
-    backgroundColor: "rgba(56, 189, 248, 0.08)",
+    borderColor: Colors.primaryBorder,
+    backgroundColor: Colors.primarySoft,
+  },
+  userRowPressed: {
+    backgroundColor: Colors.cardHover,
+  },
+  userAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  userAvatarInitial: {
+    fontSize: 15,
+    fontWeight: "800",
   },
   userRowLeft: {
     flex: 1,
+    gap: 3,
   },
   userRowName: {
     fontSize: 14,
-    fontWeight: "600",
-    color: "#F8FAFC",
+    fontWeight: "700",
+    color: Colors.textPrimary,
+  },
+  userMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexWrap: "wrap",
   },
   userRowEmail: {
     fontSize: 12,
-    color: "#94A3B8",
-    marginTop: 2,
+    color: Colors.textSecondary,
+    flexShrink: 1,
+  },
+  roleBadge: {
+    borderWidth: 1,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: Radii.pill,
+    borderCurve: "continuous",
+  },
+  roleBadgeText: {
+    fontSize: 9.5,
+    fontWeight: "700",
+    letterSpacing: 0.3,
   },
   userRowRight: {
     alignItems: "center",
     justifyContent: "center",
-  },
-  dmOffBadge: {
-    backgroundColor: "rgba(239, 68, 68, 0.14)",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  dmOffBadgeText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: "#FCA5A5",
   },
 });

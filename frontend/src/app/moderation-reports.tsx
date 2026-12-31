@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -10,9 +11,20 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import * as Haptics from "expo-haptics";
+import Animated, {
+  Easing,
+  FadeInDown,
+  ReduceMotion,
+} from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../context/AuthContext";
-import { CardElevation, Colors, Radii } from "../constants/theme";
+import {
+  CardElevation,
+  Colors,
+  Radii,
+  SERIF_FONT,
+} from "../constants/theme";
 import { getAdminReports, resolveAdminReport } from "../services/api";
 import type {
   ReportCategory,
@@ -35,6 +47,32 @@ const RESOLUTION_OPTIONS: ReportResolutionStatus[] = [
   "action_taken",
 ];
 
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+
+function triggerLightHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }
+}
+
+function triggerMediumHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  }
+}
+
+function triggerSelectionHaptic() {
+  if (Platform.OS !== "web") {
+    void Haptics.selectionAsync();
+  }
+}
+
+function triggerNotificationHaptic(type: Haptics.NotificationFeedbackType) {
+  if (Platform.OS !== "web") {
+    void Haptics.notificationAsync(type);
+  }
+}
+
 function formatStatusLabel(value: string): string {
   if (value === "action_taken") return "Action Taken";
   return value.charAt(0).toUpperCase() + value.slice(1);
@@ -50,24 +88,63 @@ function getCategoryMeta(category: ReportCategory): {
     case "threats_violence":
       return {
         label: "Threats / Violence",
-        color: "#EF4444",
-        bg: "rgba(239, 68, 68, 0.12)",
-        border: "rgba(239, 68, 68, 0.3)",
+        color: Colors.danger,
+        bg: Colors.dangerSoft,
+        border: Colors.dangerBorder,
       };
     case "abusive_explicit":
       return {
         label: "Abusive / Explicit",
-        color: "#F59E0B",
-        bg: "rgba(245, 158, 11, 0.12)",
-        border: "rgba(245, 158, 11, 0.3)",
+        color: Colors.rose,
+        bg: Colors.roseSoft,
+        border: Colors.roseBorder,
       };
     case "harassment_bullying":
     default:
       return {
         label: "Harassment / Bullying",
-        color: "#38BDF8",
-        bg: "rgba(56, 189, 248, 0.12)",
-        border: "rgba(56, 189, 248, 0.3)",
+        color: Colors.gold,
+        bg: Colors.goldSoft,
+        border: Colors.goldBorder,
+      };
+  }
+}
+
+function getStatusMeta(status: ReportStatus): {
+  label: string;
+  color: string;
+  bg: string;
+  border: string;
+} {
+  switch (status) {
+    case "reviewed":
+      return {
+        label: "Reviewed",
+        color: Colors.emerald,
+        bg: Colors.emeraldSoft,
+        border: Colors.emeraldBorder,
+      };
+    case "action_taken":
+      return {
+        label: "Action Taken",
+        color: Colors.danger,
+        bg: Colors.dangerSoft,
+        border: Colors.dangerBorder,
+      };
+    case "dismissed":
+      return {
+        label: "Dismissed",
+        color: Colors.textSecondary,
+        bg: Colors.cardMuted,
+        border: Colors.border,
+      };
+    case "pending":
+    default:
+      return {
+        label: "Pending",
+        color: Colors.rose,
+        bg: Colors.roseSoft,
+        border: Colors.roseBorder,
       };
   }
 }
@@ -141,13 +218,20 @@ export default function ModerationReportsScreen() {
     nextStatus: ReportResolutionStatus
   ) => {
     if (updatingId) return;
+    if (nextStatus === "action_taken" || nextStatus === "dismissed") {
+      triggerMediumHaptic();
+    } else {
+      triggerLightHaptic();
+    }
     setUpdatingId(reportId);
     try {
       const updated = await resolveAdminReport(reportId, nextStatus);
       setReports((prev) =>
         prev.map((r) => (r.id === reportId ? updated : r))
       );
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
+      triggerNotificationHaptic(Haptics.NotificationFeedbackType.Error);
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to update report status."
       );
@@ -161,23 +245,39 @@ export default function ModerationReportsScreen() {
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.header}>
           <Pressable
-            style={styles.backButton}
-            onPress={() => router.back()}
+            style={({ pressed }) => [
+              styles.backButton,
+              pressed && styles.backButtonPressed,
+            ]}
+            onPress={() => {
+              triggerLightHaptic();
+              router.back();
+            }}
             hitSlop={8}
           >
-            <Ionicons name="arrow-back" size={20} color="#F8FAFC" />
+            <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
           </Pressable>
-          <Text style={styles.headerTitle}>Moderation Reports</Text>
-          <View style={{ width: 36 }} />
+          <View style={styles.headerTitleWrap}>
+            <Text style={styles.headerTitle}>Moderation Reports</Text>
+            <View style={styles.headerAccentDot} />
+          </View>
+          <View style={styles.headerSpacer} />
         </View>
 
-        <View style={styles.centeredBox}>
-          <Ionicons name="lock-closed" size={36} color="#EF4444" />
+        <Animated.View
+          entering={FadeInDown.duration(240)
+            .easing(EASE_OUT)
+            .reduceMotion(ReduceMotion.System)}
+          style={styles.centeredBox}
+        >
+          <View style={styles.restrictedIconTile}>
+            <Ionicons name="lock-closed" size={32} color={Colors.danger} />
+          </View>
           <Text style={styles.restrictedTitle}>Super Admin Access Only</Text>
           <Text style={styles.restrictedSub}>
             Only campus super administrators can review reported message disclosures.
           </Text>
-        </View>
+        </Animated.View>
       </SafeAreaView>
     );
   }
@@ -186,24 +286,42 @@ export default function ModerationReportsScreen() {
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
         <Pressable
-          style={styles.backButton}
-          onPress={() => router.back()}
+          style={({ pressed }) => [
+            styles.backButton,
+            pressed && styles.backButtonPressed,
+          ]}
+          onPress={() => {
+            triggerLightHaptic();
+            router.back();
+          }}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={20} color="#F8FAFC" />
+          <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
         </Pressable>
-        <Text style={styles.headerTitle}>Moderation Reports</Text>
-        <View style={{ width: 36 }} />
+        <View style={styles.headerTitleWrap}>
+          <Text style={styles.headerTitle}>Moderation Reports</Text>
+          <View style={styles.headerAccentDot} />
+        </View>
+        <View style={styles.headerSpacer} />
       </View>
 
       {/* Audit & Isolation Note */}
-      <View style={styles.auditBanner}>
-        <Ionicons name="shield-checkmark-outline" size={16} color="#38BDF8" />
+      <Animated.View
+        entering={FadeInDown.duration(220)
+          .easing(EASE_OUT)
+          .reduceMotion(ReduceMotion.System)}
+        style={styles.auditBanner}
+      >
+        <Ionicons
+          name="shield-checkmark-outline"
+          size={17}
+          color={Colors.rose}
+        />
         <Text style={styles.auditBannerText}>
           Only the explicitly reported single-message snapshot is visible. All
           queue views and resolutions are recorded in the admin audit log.
         </Text>
-      </View>
+      </Animated.View>
 
       {/* Filter Bar */}
       <ScrollView
@@ -217,8 +335,15 @@ export default function ModerationReportsScreen() {
           return (
             <Pressable
               key={opt}
-              style={[styles.filterChip, active && styles.filterChipActive]}
-              onPress={() => setFilter(opt)}
+              style={({ pressed }) => [
+                styles.filterChip,
+                pressed && !active && styles.filterChipPressed,
+                active && styles.filterChipActive,
+              ]}
+              onPress={() => {
+                triggerSelectionHaptic();
+                setFilter(opt);
+              }}
             >
               <Text
                 style={[
@@ -235,8 +360,10 @@ export default function ModerationReportsScreen() {
 
       {errorMsg && (
         <View style={styles.errorBanner}>
-          <Ionicons name="alert-circle" size={16} color="#EF4444" />
-          <Text style={styles.errorText}>{errorMsg}</Text>
+          <Ionicons name="alert-circle" size={16} color={Colors.danger} />
+          <Text style={styles.errorText} selectable>
+            {errorMsg}
+          </Text>
         </View>
       )}
 
@@ -249,40 +376,75 @@ export default function ModerationReportsScreen() {
               setRefreshing(true);
               void loadReports(filter);
             }}
-            tintColor="#38BDF8"
+            tintColor={Colors.rose}
+            colors={[Colors.rose]}
+            progressBackgroundColor={Colors.card}
           />
         }
       >
         {loading ? (
           <View style={styles.centeredBox}>
-            <ActivityIndicator size="small" color="#38BDF8" />
+            <ActivityIndicator size="small" color={Colors.rose} />
           </View>
         ) : reports.length === 0 ? (
-          <View style={styles.centeredBox}>
-            <Ionicons name="shield-checkmark-outline" size={34} color="#64748B" />
-            <Text style={styles.emptyText}>No reports in this category.</Text>
-          </View>
+          <Animated.View
+            entering={FadeInDown.duration(220)
+              .easing(EASE_OUT)
+              .reduceMotion(ReduceMotion.System)}
+            style={styles.centeredBox}
+          >
+            <View style={styles.emptyIconTile}>
+              <Ionicons
+                name="shield-checkmark-outline"
+                size={30}
+                color={Colors.emerald}
+              />
+            </View>
+            <Text style={styles.emptyTitle}>All clear</Text>
+            <Text style={styles.emptyText}>
+              No reports in this category right now.
+            </Text>
+          </Animated.View>
         ) : (
           reports.map((report) => {
             const cat = getCategoryMeta(report.category);
+            const stMeta = getStatusMeta(report.status);
+            const isUpdating = updatingId === report.id;
             return (
               <View key={report.id} style={styles.reportCard}>
                 <View style={styles.cardTopRow}>
-                  <View
-                    style={[
-                      styles.verifyBadge,
-                      {
-                        backgroundColor: cat.bg,
-                        borderColor: cat.border,
-                      },
-                    ]}
-                  >
-                    <Ionicons name="flag" size={12} color={cat.color} />
-                    <Text
-                      style={[styles.verifyBadgeText, { color: cat.color }]}
+                  <View style={styles.badgeGroup}>
+                    <View
+                      style={[
+                        styles.verifyBadge,
+                        {
+                          backgroundColor: cat.bg,
+                          borderColor: cat.border,
+                        },
+                      ]}
                     >
-                      {cat.label}
-                    </Text>
+                      <Ionicons name="flag" size={12} color={cat.color} />
+                      <Text
+                        style={[styles.verifyBadgeText, { color: cat.color }]}
+                      >
+                        {cat.label}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.verifyBadge,
+                        {
+                          backgroundColor: stMeta.bg,
+                          borderColor: stMeta.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.verifyBadgeText, { color: stMeta.color }]}
+                      >
+                        {stMeta.label}
+                      </Text>
+                    </View>
                   </View>
 
                   <Text style={styles.timestampText}>
@@ -290,16 +452,28 @@ export default function ModerationReportsScreen() {
                   </Text>
                 </View>
 
+                <Text style={styles.reportIdText} selectable>
+                  ID: {report.id}
+                </Text>
+
                 <View style={styles.partiesBox}>
                   <View style={styles.partyRow}>
-                    <Text style={styles.partyLabel}>Reported User:</Text>
-                    <Text style={styles.partyValue} numberOfLines={1}>
+                    <Text style={styles.partyLabel}>Reported:</Text>
+                    <Text
+                      style={styles.partyValue}
+                      numberOfLines={2}
+                      selectable
+                    >
                       {report.reported_user_name} ({report.reported_user_email})
                     </Text>
                   </View>
                   <View style={styles.partyRow}>
                     <Text style={styles.partyLabel}>Reporter:</Text>
-                    <Text style={styles.partyValue} numberOfLines={1}>
+                    <Text
+                      style={styles.partyValue}
+                      numberOfLines={2}
+                      selectable
+                    >
                       {report.reporter_name} ({report.reporter_email})
                     </Text>
                   </View>
@@ -307,39 +481,56 @@ export default function ModerationReportsScreen() {
 
                 <View style={styles.excerptBox}>
                   <Text style={styles.excerptLabel}>
-                    Isolated Message Snapshot
+                    ISOLATED MESSAGE SNAPSHOT
                   </Text>
-                  <Text style={styles.excerptText}>
+                  <Text style={styles.excerptText} selectable>
                     {report.snapshot_plaintext}
                   </Text>
                 </View>
 
-                <View>
-                  <Text style={styles.reasonLabel}>Reporter Explanation</Text>
-                  <Text style={styles.reasonText}>{report.reason_text}</Text>
+                <View style={styles.reasonBlock}>
+                  <Text style={styles.reasonLabel}>REPORTER EXPLANATION</Text>
+                  <Text style={styles.reasonText} selectable>
+                    {report.reason_text}
+                  </Text>
                 </View>
 
                 <View style={styles.statusRow}>
                   {RESOLUTION_OPTIONS.map((st) => {
                     const selected = report.status === st;
+                    const activeStyle =
+                      st === "reviewed"
+                        ? styles.statusBtnReviewedActive
+                        : st === "action_taken"
+                          ? styles.statusBtnActionActive
+                          : styles.statusBtnDismissedActive;
                     return (
                       <Pressable
                         key={st}
-                        disabled={updatingId === report.id}
-                        style={[
+                        disabled={isUpdating}
+                        style={({ pressed }) => [
                           styles.statusBtn,
-                          selected && styles.statusBtnActive,
+                          pressed && !selected && styles.statusBtnPressed,
+                          selected && activeStyle,
+                          isUpdating && !selected && styles.btnDisabled,
                         ]}
                         onPress={() => void handleStatusChange(report.id, st)}
                       >
-                        <Text
-                          style={[
-                            styles.statusBtnText,
-                            selected && styles.statusBtnTextActive,
-                          ]}
-                        >
-                          {formatStatusLabel(st)}
-                        </Text>
+                        {isUpdating && selected ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={Colors.inkOnDark}
+                          />
+                        ) : (
+                          <Text
+                            style={[
+                              styles.statusBtnText,
+                              selected && styles.statusBtnTextActive,
+                            ]}
+                          >
+                            {formatStatusLabel(st)}
+                          </Text>
+                        )}
                       </Pressable>
                     );
                   })}
@@ -378,27 +569,47 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  backButtonPressed: {
+    backgroundColor: Colors.cardHover,
+  },
+  headerTitleWrap: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 5,
+  },
   headerTitle: {
     fontSize: 17,
     fontWeight: "700",
-    color: "#F8FAFC",
+    letterSpacing: -0.2,
+    color: Colors.textPrimary,
+  },
+  headerAccentDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 1.5,
+    backgroundColor: Colors.rose,
+    marginBottom: 4,
+  },
+  headerSpacer: {
+    width: 38,
   },
   auditBanner: {
     flexDirection: "row",
     alignItems: "flex-start",
-    gap: 8,
+    gap: 9,
     marginHorizontal: 16,
     marginTop: 12,
-    padding: 11,
-    borderRadius: 12,
-    backgroundColor: "rgba(56, 189, 248, 0.1)",
+    padding: 12,
+    borderRadius: Radii.md,
+    borderCurve: "continuous",
+    backgroundColor: Colors.roseSoft,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.25)",
+    borderColor: Colors.roseBorder,
   },
   auditBannerText: {
     flex: 1,
     fontSize: 12,
-    color: "#BAE6FD",
+    color: Colors.textPrimary,
     lineHeight: 17,
   },
   filterScroll: {
@@ -411,41 +622,50 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   filterChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: "#111827",
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
+  },
+  filterChipPressed: {
+    backgroundColor: Colors.cardHover,
   },
   filterChipActive: {
-    backgroundColor: "#38BDF8",
-    borderColor: "#38BDF8",
+    backgroundColor: Colors.rose,
+    borderColor: Colors.rose,
   },
   filterChipText: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   filterChipTextActive: {
-    color: "#0A0F1D",
+    color: Colors.inkOnDark,
   },
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "rgba(239, 68, 68, 0.12)",
+    backgroundColor: Colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
     marginHorizontal: 16,
+    marginBottom: 4,
     padding: 10,
-    borderRadius: 10,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
   },
   errorText: {
     flex: 1,
     fontSize: 12,
-    color: "#FCA5A5",
+    color: Colors.dangerLight,
+    lineHeight: 17,
   },
   scrollContent: {
     padding: 16,
+    paddingBottom: 32,
     gap: 12,
     flexGrow: 1,
   },
@@ -456,33 +676,77 @@ const styles = StyleSheet.create({
     padding: 32,
     gap: 10,
   },
+  restrictedIconTile: {
+    width: 64,
+    height: 64,
+    borderRadius: Radii.lg,
+    borderCurve: "continuous",
+    backgroundColor: Colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: Colors.dangerBorder,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
   restrictedTitle: {
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: "700",
-    color: "#F8FAFC",
+    color: Colors.textPrimary,
+    textAlign: "center",
   },
   restrictedSub: {
     fontSize: 13,
-    color: "#94A3B8",
+    lineHeight: 19,
+    color: Colors.textSecondary,
     textAlign: "center",
+    maxWidth: 280,
+  },
+  emptyIconTile: {
+    width: 60,
+    height: 60,
+    borderRadius: Radii.lg,
+    borderCurve: "continuous",
+    backgroundColor: Colors.emeraldSoft,
+    borderWidth: 1,
+    borderColor: Colors.emeraldBorder,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+  },
+  emptyTitle: {
+    fontSize: 17,
+    fontWeight: "700",
+    color: Colors.textPrimary,
   },
   emptyText: {
     fontSize: 13,
-    color: "#64748B",
+    fontFamily: SERIF_FONT,
+    fontStyle: "italic",
+    color: Colors.textSecondary,
+    textAlign: "center",
   },
   reportCard: {
     backgroundColor: Colors.card,
     borderWidth: 1,
     borderColor: Colors.border,
     borderRadius: Radii.lg,
+    borderCurve: "continuous",
     padding: 15,
-    gap: 12,
+    gap: 11,
     ...CardElevation,
   },
   cardTopRow: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     justifyContent: "space-between",
+    gap: 8,
+  },
+  badgeGroup: {
+    flex: 1,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
   },
   verifyBadge: {
     flexDirection: "row",
@@ -491,11 +755,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
+    borderCurve: "continuous",
     borderWidth: 1,
   },
   verifyBadgeText: {
     fontSize: 11,
-    fontWeight: "600",
+    fontWeight: "700",
+  },
+  reportIdText: {
+    fontSize: 11,
+    color: Colors.textMuted,
+    fontVariant: ["tabular-nums"],
   },
   partiesBox: {
     gap: 4,
@@ -503,74 +773,101 @@ const styles = StyleSheet.create({
   },
   partyRow: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: 6,
   },
   partyLabel: {
     fontSize: 11,
-    fontWeight: "600",
-    color: "#64748B",
+    fontWeight: "700",
+    color: Colors.textMuted,
+    minWidth: 62,
   },
   partyValue: {
     flex: 1,
     fontSize: 12,
-    color: "#CBD5E1",
+    lineHeight: 17,
+    color: Colors.textSecondary,
   },
   timestampText: {
     fontSize: 11,
-    color: "#64748B",
+    color: Colors.textMuted,
+    paddingTop: 3,
   },
   excerptBox: {
-    backgroundColor: "#0A0F1D",
-    borderRadius: 10,
-    padding: 10,
+    backgroundColor: Colors.cardMuted,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    padding: 11,
     borderWidth: 1,
-    borderColor: "#1E293B",
-    gap: 4,
+    borderColor: Colors.borderSubtle,
+    gap: 5,
   },
   excerptLabel: {
-    fontSize: 11,
-    color: "#64748B",
-    fontWeight: "500",
+    fontSize: 10,
+    letterSpacing: 0.7,
+    color: Colors.textMuted,
+    fontWeight: "700",
   },
   excerptText: {
     fontSize: 13,
-    color: "#F1F5F9",
+    color: Colors.textPrimary,
     lineHeight: 19,
   },
+  reasonBlock: {
+    gap: 3,
+  },
   reasonLabel: {
-    fontSize: 11,
-    color: "#64748B",
-    fontWeight: "500",
+    fontSize: 10,
+    letterSpacing: 0.7,
+    color: Colors.textMuted,
+    fontWeight: "700",
   },
   reasonText: {
     fontSize: 13,
-    color: "#CBD5E1",
-    marginTop: 2,
+    lineHeight: 19,
+    color: Colors.textSecondary,
   },
   statusRow: {
     flexDirection: "row",
     gap: 8,
+    marginTop: 2,
   },
   statusBtn: {
     flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: "#0A0F1D",
+    paddingVertical: 9,
+    borderRadius: Radii.sm,
+    borderCurve: "continuous",
+    backgroundColor: Colors.cardMuted,
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: Colors.border,
     alignItems: "center",
+    justifyContent: "center",
   },
-  statusBtnActive: {
-    backgroundColor: "rgba(56, 189, 248, 0.15)",
-    borderColor: "#38BDF8",
+  statusBtnPressed: {
+    backgroundColor: Colors.cardHover,
+  },
+  statusBtnReviewedActive: {
+    backgroundColor: Colors.emerald,
+    borderColor: Colors.emerald,
+  },
+  statusBtnDismissedActive: {
+    backgroundColor: Colors.faculty,
+    borderColor: Colors.faculty,
+  },
+  statusBtnActionActive: {
+    backgroundColor: Colors.danger,
+    borderColor: Colors.danger,
   },
   statusBtnText: {
     fontSize: 12,
     fontWeight: "600",
-    color: "#94A3B8",
+    color: Colors.textSecondary,
   },
   statusBtnTextActive: {
-    color: "#38BDF8",
+    color: Colors.inkOnDark,
+    fontWeight: "700",
+  },
+  btnDisabled: {
+    opacity: 0.55,
   },
 });

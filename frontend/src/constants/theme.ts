@@ -1,54 +1,76 @@
 import { Platform } from "react-native";
 
+export const SERIF_FONT = Platform.select({
+  ios: "Georgia",
+  android: "serif",
+  default: "Georgia, serif",
+});
+
+export const DASH_COUNT = 9;
+
 export const Colors = {
-  // Core academic navy surfaces
-  bg: "#070B14",
-  bgElevated: "#0D1424",
-  card: "#111A2E",
-  cardHover: "#16213A",
-  cardMuted: "#0B1120",
-  tabBar: "#0B1120",
+  // Core soft warm parchment surfaces (non-blinding warm stone-parchment hierarchy)
+  bg: "#F3EEE6",           // main canvas
+  bgElevated: "#F7F3EC",   // headers, tab bar, lifted chrome
+  card: "#FCFAF6",         // softly warmed off-white cards (never stark #FFFFFF glare)
+  cardHover: "#F4EEE4",    // pressed/active surface
+  cardMuted: "#EBE5DA",    // inputs, wells, chips, recessed areas
+  tabBar: "#F7F3EC",       // grounded parchment bottom tab bar
+  parchmentLight: "#FBF7F0", // matches pre-login deck canvas
 
-  // Borders
-  border: "#1E2B45",
-  borderSubtle: "#162036",
+  // Borders & hairlines
+  border: "#DFD7CA",
+  borderSubtle: "#E9E2D7",
 
-  // Text hierarchy
-  textPrimary: "#F8FAFC",
-  textSecondary: "#94A3B8",
-  textMuted: "#64748B",
+  // Text hierarchy (deep espresso -> cocoa -> stone)
+  textPrimary: "#3F1A0D",
+  textSecondary: "#6C5849",
+  textMuted: "#8B796A",
 
-  // Brand & semantic accents
-  primary: "#38BDF8",
-  primaryDeep: "#0284C7",
-  primarySoft: "rgba(56, 189, 248, 0.12)",
-  primaryBorder: "rgba(56, 189, 248, 0.28)",
+  // Role & semantic accents
+  // Student: Warm Amber
+  primary: "#D9821E",        // accessible dark amber for text/icons on parchment
+  primaryBright: "#F29D26",  // vibrant amber for dots, pills, CTA circles
+  primaryDeep: "#B86B14",
+  primarySoft: "rgba(242, 157, 38, 0.14)",
+  primaryBorder: "rgba(217, 130, 30, 0.30)",
 
-  faculty: "#A855F7",
-  facultyLight: "#C084FC",
-  facultySoft: "rgba(168, 85, 247, 0.14)",
-  facultyBorder: "rgba(168, 85, 247, 0.32)",
+  // Faculty: Deep Espresso
+  faculty: "#421B0E",
+  facultyLight: "#6B3A24",
+  facultySoft: "rgba(66, 27, 14, 0.08)",
+  facultyBorder: "rgba(66, 27, 14, 0.22)",
 
-  gold: "#F59E0B",
-  goldLight: "#FBBF24",
-  goldSoft: "rgba(245, 158, 11, 0.14)",
-  goldBorder: "rgba(245, 158, 11, 0.32)",
+  // HOD / Leadership: Warm Terracotta-Gold
+  gold: "#A86217",
+  goldLight: "#C47A24",
+  goldSoft: "rgba(196, 122, 36, 0.14)",
+  goldBorder: "rgba(168, 98, 23, 0.30)",
 
-  emerald: "#10B981",
-  emeraldSoft: "rgba(16, 185, 129, 0.14)",
-  emeraldBorder: "rgba(16, 185, 129, 0.32)",
+  // Success: Calm Forest Green
+  emerald: "#2D6A4F",
+  emeraldSoft: "rgba(45, 106, 79, 0.11)",
+  emeraldBorder: "rgba(45, 106, 79, 0.26)",
 
-  danger: "#EF4444",
-  dangerLight: "#FCA5A5",
-  dangerSoft: "rgba(239, 68, 68, 0.12)",
-  dangerBorder: "rgba(239, 68, 68, 0.32)",
+  // Error / Danger: Muted Brick Red
+  danger: "#B33A2B",
+  dangerLight: "#9E2F21",
+  dangerSoft: "rgba(179, 58, 43, 0.10)",
+  dangerBorder: "rgba(179, 58, 43, 0.26)",
 
-  rose: "#F43F5E",
-  roseSoft: "rgba(244, 63, 94, 0.14)",
-  roseBorder: "rgba(244, 63, 94, 0.35)",
+  // Super Admin / Moderation: Muted Burgundy
+  rose: "#8B2C3B",
+  roseSoft: "rgba(139, 44, 59, 0.10)",
+  roseBorder: "rgba(139, 44, 59, 0.26)",
 
   white: "#FFFFFF",
-  inkOnAccent: "#070B14",
+  inkOnAccent: "#3B160A",  // dark espresso ink on amber fills
+  inkOnDark: "#FBF7F0",    // warm off-white ink on deep espresso fills
+  espressoPressed: "#33140A",
+  dashAmber: "#E88D2B",
+  watermark: "rgba(112, 88, 68, 0.24)",
+  bracket: "rgba(112, 88, 68, 0.24)",
+  scrim: "rgba(42, 20, 12, 0.42)",
 } as const;
 
 export const Radii = {
@@ -102,15 +124,7 @@ export const Typography = {
   },
 } as const;
 
-export const CardElevation = Platform.select({
-  ios: {
-    shadowColor: "#000000",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.24,
-    shadowRadius: 12,
-  },
-  android: {
-    elevation: 4,
-  },
-  default: {},
-});
+export const CardElevation = {
+  boxShadow:
+    "0 8px 22px rgba(66, 27, 14, 0.06), 0 2px 6px rgba(66, 27, 14, 0.04)",
+} as const;

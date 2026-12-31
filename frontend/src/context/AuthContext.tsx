@@ -40,6 +40,7 @@ interface AuthContextType {
   updateProfile: (payload: OnboardingPayload) => Promise<User>;
   setDmEnabledLocal: (enabled: boolean) => void;
   setHideNotificationPreviewsLocal: (hidden: boolean) => void;
+  setSilenceStudentNotificationsLocal: (enabled: boolean) => void;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
 }
@@ -189,6 +190,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     );
   }, []);
 
+  const setSilenceStudentNotificationsLocal = useCallback((enabled: boolean) => {
+    setUser((prev) =>
+      prev
+        ? { ...prev, silence_student_notifications_after_hours: enabled }
+        : prev
+    );
+  }, []);
+
   const signOut = useCallback(async (): Promise<void> => {
     chatSocket.disconnect();
     await Promise.allSettled([
@@ -216,6 +225,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       updateProfile,
       setDmEnabledLocal,
       setHideNotificationPreviewsLocal,
+      setSilenceStudentNotificationsLocal,
       signOut,
       refreshUser,
     }),
@@ -228,6 +238,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       updateProfile,
       setDmEnabledLocal,
       setHideNotificationPreviewsLocal,
+      setSilenceStudentNotificationsLocal,
       signOut,
       refreshUser,
     ]

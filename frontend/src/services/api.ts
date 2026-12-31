@@ -222,15 +222,19 @@ export async function updateDmSettings(
 }
 
 export async function updateChatPrivacySettings(payload: {
+  hide_notification_previews?: boolean;
+  silence_student_notifications_after_hours?: boolean;
+}): Promise<{
   hide_notification_previews: boolean;
-}): Promise<{ hide_notification_previews: boolean }> {
-  return request<{ hide_notification_previews: boolean }>(
-    "/chat/settings/privacy",
-    {
-      method: "PATCH",
-      body: JSON.stringify(payload),
-    }
-  );
+  silence_student_notifications_after_hours: boolean;
+}> {
+  return request<{
+    hide_notification_previews: boolean;
+    silence_student_notifications_after_hours: boolean;
+  }>("/chat/settings/privacy", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function searchChatUsers(
