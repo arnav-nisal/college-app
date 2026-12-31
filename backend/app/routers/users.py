@@ -118,6 +118,10 @@ async def complete_onboarding(
             current_user.bio = body.bio.strip() if body.bio else None
         if body.dm_enabled is not None:
             current_user.dm_enabled = body.dm_enabled
+        if body.silence_student_notifications_after_hours is not None:
+            current_user.silence_student_notifications_after_hours = (
+                body.silence_student_notifications_after_hours
+            )
         current_user.is_profile_complete = True
 
         await db.commit()

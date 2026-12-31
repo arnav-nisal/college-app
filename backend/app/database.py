@@ -90,6 +90,7 @@ async def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS semester VARCHAR;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS dm_enabled BOOLEAN NOT NULL DEFAULT TRUE;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_notification_previews BOOLEAN NOT NULL DEFAULT FALSE;",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS silence_student_notifications_after_hours BOOLEAN NOT NULL DEFAULT FALSE;",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type VARCHAR NOT NULL DEFAULT 'student';",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_level SMALLINT NOT NULL DEFAULT 0;",
                 """

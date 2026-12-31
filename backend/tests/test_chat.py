@@ -74,7 +74,7 @@ async def _create_user(
 
 @pytest.mark.asyncio
 async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
-    """2. Faculty dm_enabled=False blocks student DM creation (403)."""
+    """2. Faculty dm_enabled=False does NOT block student DM creation (always allowed)."""
     student, h_student = await _create_user(
         test_db, email="2024010@despu.edu.in", full_name="Student One"
     )
@@ -86,28 +86,14 @@ async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
         dm_enabled=True,
     )
 
-    # Faculty disables incoming DMs
+    # Faculty sets dm_enabled=False (legacy field kept for backward compat)
     toggle_off = await client.patch(
         "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
     )
     assert toggle_off.status_code == 200
     assert toggle_off.json()["dm_enabled"] is False
 
-    # Student DM attempt is rejected with 403
-    blocked = await client.post(
-        "/chat/conversations/dm",
-        json={"recipient_id": str(faculty.id)},
-        headers=h_student,
-    )
-    assert blocked.status_code == 403
-    assert blocked.json()["detail"] == "DMs are currently disabled by this faculty member"
-
-    # Faculty re-enables DMs -> succeeds and appears in tab=dms
-    toggle_on = await client.patch(
-        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
-    )
-    assert toggle_on.status_code == 200
-
+    # Student DM creation is NOT blocked even when dm_enabled=False
     allowed = await client.post(
         "/chat/conversations/dm",
         json={"recipient_id": str(faculty.id)},
@@ -124,6 +110,19 @@ async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
         "/chat/conversations?tab=groups", headers=h_student
     )
     assert groups_tab.json()["conversations"] == []
+
+    # Re-enabling dm_enabled also continues to return the same DM
+    toggle_on = await client.patch(
+        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
+    )
+    assert toggle_on.status_code == 200
+    allowed_again = await client.post(
+        "/chat/conversations/dm",
+        json={"recipient_id": str(faculty.id)},
+        headers=h_student,
+    )
+    assert allowed_again.status_code == 200
+    assert allowed_again.json()["id"] == conv_data["id"]
 
 
 @pytest.mark.asyncio
@@ -1437,7 +1436,7 @@ async def test_ws_disconnect_clears_presence_immediately(test_db):
 async def test_existing_dm_blocked_when_faculty_disables_student_dms(
     client, test_db, monkeypatch
 ):
-    """Disabling dm_enabled blocks new messages in existing student-faculty DMs (403) and broadcasts user_dm_status."""
+    """Setting dm_enabled=False does NOT block new messages in existing student-faculty DMs (201)."""
     student, h_student = await _create_user(
         test_db, email="2024420@despu.edu.in", full_name="Student DM"
     )
@@ -1478,7 +1477,7 @@ async def test_existing_dm_blocked_when_faculty_disables_student_dms(
 
     monkeypatch.setattr(chat_realtime_manager, "publish_event", capture_publish)
 
-    # Faculty disables student DMs -> emits user_dm_status event
+    # Faculty sets dm_enabled=False -> still emits user_dm_status event for backward compat
     off_res = await client.patch(
         "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
     )
@@ -1491,24 +1490,15 @@ async def test_existing_dm_blocked_when_faculty_disables_student_dms(
         for ev in published_events
     )
 
-    # Student's conversation list reflects peer_dm_enabled=False
-    inbox = await client.get("/chat/conversations?tab=dms", headers=h_student)
-    assert inbox.status_code == 200
-    assert inbox.json()["conversations"][0]["peer_dm_enabled"] is False
-
-    # Student sending in existing DM is rejected with 403
-    blocked = await client.post(
+    # Student sending in existing DM is NOT blocked even when dm_enabled=False
+    still_allowed = await client.post(
         f"/chat/conversations/{conv_id}/messages",
         json=msg_payload,
         headers=h_student,
     )
-    assert blocked.status_code == 403
-    assert (
-        blocked.json()["detail"]
-        == "This faculty member has disabled student DMs at this time."
-    )
+    assert still_allowed.status_code == 201
 
-    # Faculty re-enables DMs -> student can send again
+    # Faculty re-enables DMs -> student can continue sending
     on_res = await client.patch(
         "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
     )
@@ -1960,6 +1950,187 @@ async def test_group_whatsapp_admins_broadcast_members_and_mute(
         f"/chat/conversations/{bid}/messages", headers=h_s1
     )
     assert s1_blocked.status_code == 403
+
+
+def test_is_within_working_hours_ist_boundaries():
+    """Working hours are Mon–Fri, 09:00–17:00 IST (09:00 inclusive, 17:00 exclusive)."""
+    from chat_push import IST_TZ, is_within_working_hours
+
+    # 2026-12-28 is a Monday
+    assert is_within_working_hours(datetime(2026, 12, 28, 8, 59, tzinfo=IST_TZ)) is False
+    assert is_within_working_hours(datetime(2026, 12, 28, 9, 0, tzinfo=IST_TZ)) is True
+    # 2027-01-01 is a Friday
+    assert is_within_working_hours(datetime(2027, 1, 1, 16, 59, tzinfo=IST_TZ)) is True
+    assert is_within_working_hours(datetime(2027, 1, 1, 17, 0, tzinfo=IST_TZ)) is False
+    # 2027-01-02 Saturday & 2027-01-03 Sunday
+    assert is_within_working_hours(datetime(2027, 1, 2, 12, 0, tzinfo=IST_TZ)) is False
+    assert is_within_working_hours(datetime(2027, 1, 3, 12, 0, tzinfo=IST_TZ)) is False
+    # Naive datetime is treated as UTC: 03:30 UTC == 09:00 IST (Monday)
+    assert is_within_working_hours(datetime(2026, 12, 28, 3, 29)) is False
+    assert is_within_working_hours(datetime(2026, 12, 28, 3, 30)) is True
+
+
+@pytest.mark.asyncio
+async def test_privacy_settings_independent_toggles(client, test_db):
+    """PATCH /chat/settings/privacy updates each boolean without clobbering the other."""
+    _, h_fac = await _create_user(
+        test_db,
+        email="quiet.prof@despu.edu.in",
+        full_name="Quiet Prof",
+        role="staff",
+    )
+
+    me_initial = await client.get("/users/me", headers=h_fac)
+    assert me_initial.status_code == 200
+    assert me_initial.json()["hide_notification_previews"] is False
+    assert me_initial.json()["silence_student_notifications_after_hours"] is False
+
+    # Enable quiet hours only -> hide_notification_previews stays False
+    r1 = await client.patch(
+        "/chat/settings/privacy",
+        json={"silence_student_notifications_after_hours": True},
+        headers=h_fac,
+    )
+    assert r1.status_code == 200
+    assert r1.json() == {
+        "hide_notification_previews": False,
+        "silence_student_notifications_after_hours": True,
+    }
+
+    # Enable preview hiding only -> quiet hours stays True
+    r2 = await client.patch(
+        "/chat/settings/privacy",
+        json={"hide_notification_previews": True},
+        headers=h_fac,
+    )
+    assert r2.status_code == 200
+    assert r2.json() == {
+        "hide_notification_previews": True,
+        "silence_student_notifications_after_hours": True,
+    }
+
+    # Disable quiet hours only -> hide_notification_previews stays True
+    r3 = await client.patch(
+        "/chat/settings/privacy",
+        json={"silence_student_notifications_after_hours": False},
+        headers=h_fac,
+    )
+    assert r3.status_code == 200
+    assert r3.json() == {
+        "hide_notification_previews": True,
+        "silence_student_notifications_after_hours": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_silence_student_notifications_after_hours_push_dispatch(
+    client, test_db, monkeypatch
+):
+    """Student -> faculty pushes are silenced outside working hours when enabled; others are unaffected."""
+    stu1, h_stu1 = await _create_user(
+        test_db, email="2024901@despu.edu.in", full_name="Student One"
+    )
+    stu2, h_stu2 = await _create_user(
+        test_db, email="2024902@despu.edu.in", full_name="Student Two"
+    )
+    fac1, h_fac1 = await _create_user(
+        test_db, email="fac.one@despu.edu.in", full_name="Faculty One", role="staff"
+    )
+    fac2, h_fac2 = await _create_user(
+        test_db, email="fac.two@despu.edu.in", full_name="Faculty Two", role="staff"
+    )
+
+    dispatched: list[list[dict]] = []
+
+    async def fake_send(messages: list[dict], **kwargs) -> list[dict]:
+        dispatched.append(messages)
+        return []
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", fake_send)
+
+    # Register push tokens for fac1 and stu2
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[fac1-quiet]", "platform": "android"},
+        headers=h_fac1,
+    )
+    await client.put(
+        "/chat/push-token",
+        json={"expo_push_token": "ExponentPushToken[stu2-quiet]", "platform": "android"},
+        headers=h_stu2,
+    )
+
+    # Faculty One enables quiet hours
+    priv = await client.patch(
+        "/chat/settings/privacy",
+        json={"silence_student_notifications_after_hours": True},
+        headers=h_fac1,
+    )
+    assert priv.status_code == 200
+
+    # Create DMs: stu1 -> fac1, fac2 -> fac1, stu1 -> stu2
+    dm_stu_fac = (
+        await client.post(
+            "/chat/conversations/dm",
+            json={"recipient_id": str(fac1.id)},
+            headers=h_stu1,
+        )
+    ).json()["id"]
+    dm_fac_fac = (
+        await client.post(
+            "/chat/conversations/dm",
+            json={"recipient_id": str(fac1.id)},
+            headers=h_fac2,
+        )
+    ).json()["id"]
+    dm_stu_stu = (
+        await client.post(
+            "/chat/conversations/dm",
+            json={"recipient_id": str(stu2.id)},
+            headers=h_stu1,
+        )
+    ).json()["id"]
+
+    # Outside working hours: student -> faculty silenced (message still persisted with 201)
+    monkeypatch.setattr(chat_routes, "is_within_working_hours", lambda: False)
+    msg_silenced = await client.post(
+        f"/chat/conversations/{dm_stu_fac}/messages",
+        json={"plaintext": "Late night doubt"},
+        headers=h_stu1,
+    )
+    assert msg_silenced.status_code == 201
+    assert len(dispatched) == 0
+
+    # Outside working hours: faculty -> faculty NOT silenced
+    msg_fac_fac = await client.post(
+        f"/chat/conversations/{dm_fac_fac}/messages",
+        json={"plaintext": "Meeting tomorrow"},
+        headers=h_fac2,
+    )
+    assert msg_fac_fac.status_code == 201
+    assert len(dispatched) == 1
+    assert dispatched[0][0]["to"] == "ExponentPushToken[fac1-quiet]"
+
+    # Outside working hours: student -> student NOT silenced
+    msg_stu_stu = await client.post(
+        f"/chat/conversations/{dm_stu_stu}/messages",
+        json={"plaintext": "Share notes?"},
+        headers=h_stu1,
+    )
+    assert msg_stu_stu.status_code == 201
+    assert len(dispatched) == 2
+    assert dispatched[1][0]["to"] == "ExponentPushToken[stu2-quiet]"
+
+    # During working hours: student -> faculty push IS sent
+    monkeypatch.setattr(chat_routes, "is_within_working_hours", lambda: True)
+    msg_working = await client.post(
+        f"/chat/conversations/{dm_stu_fac}/messages",
+        json={"plaintext": "Morning doubt"},
+        headers=h_stu1,
+    )
+    assert msg_working.status_code == 201
+    assert len(dispatched) == 3
+    assert dispatched[2][0]["to"] == "ExponentPushToken[fac1-quiet]"
 
 
 

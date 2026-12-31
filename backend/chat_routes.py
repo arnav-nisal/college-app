@@ -32,7 +32,11 @@ from chat_crypto import (
     generate_wrapped_dek,
     unwrap_dek,
 )
-from chat_push import build_expo_push_messages, send_expo_push_notifications
+from chat_push import (
+    build_expo_push_messages,
+    is_within_working_hours,
+    send_expo_push_notifications,
+)
 from chat_realtime import chat_realtime_manager
 
 router = APIRouter()
@@ -70,11 +74,13 @@ class DmSettingsOut(BaseModel):
 
 
 class PrivacySettingsPatchRequest(BaseModel):
-    hide_notification_previews: bool
+    hide_notification_previews: bool | None = None
+    silence_student_notifications_after_hours: bool | None = None
 
 
 class PrivacySettingsOut(BaseModel):
     hide_notification_previews: bool
+    silence_student_notifications_after_hours: bool
 
 
 class CreateDmRequest(BaseModel):
@@ -645,11 +651,17 @@ async def update_privacy_settings(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    current_user.hide_notification_previews = body.hide_notification_previews
+    if body.hide_notification_previews is not None:
+        current_user.hide_notification_previews = body.hide_notification_previews
+    if body.silence_student_notifications_after_hours is not None:
+        current_user.silence_student_notifications_after_hours = (
+            body.silence_student_notifications_after_hours
+        )
     await db.commit()
     await db.refresh(current_user)
     return PrivacySettingsOut(
-        hide_notification_previews=current_user.hide_notification_previews
+        hide_notification_previews=current_user.hide_notification_previews,
+        silence_student_notifications_after_hours=current_user.silence_student_notifications_after_hours,
     )
 
 
@@ -887,16 +899,6 @@ async def get_or_create_dm(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Recipient user not found",
-        )
-
-    if (
-        current_user.role == "student"
-        and recipient.role in ("staff", "head")
-        and not recipient.dm_enabled
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="DMs are currently disabled by this faculty member",
         )
 
     # Locate an existing 1-on-1 DM between caller and recipient
@@ -1312,30 +1314,6 @@ async def send_message(
         db, conversation_id, current_user.id
     )
 
-    if conv.type == "dm" and current_user.account_type == "student":
-        peer_user = (
-            await db.execute(
-                select(User)
-                .join(
-                    ConversationMember,
-                    ConversationMember.user_id == User.id,
-                )
-                .where(
-                    ConversationMember.conversation_id == conv.id,
-                    ConversationMember.user_id != current_user.id,
-                )
-            )
-        ).scalar_one_or_none()
-        if (
-            peer_user is not None
-            and peer_user.account_type == "faculty"
-            and not peer_user.dm_enabled
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This faculty member has disabled student DMs at this time.",
-            )
-
     if conv.type == "broadcast":
         if (
             member.role not in BROADCAST_POSTER_CONVERSATION_ROLES
@@ -1456,6 +1434,9 @@ async def send_message(
                 ConversationMember.user_id,
                 UserPushToken.expo_push_token,
                 User.hide_notification_previews,
+                User.account_type,
+                User.role,
+                User.silence_student_notifications_after_hours,
             )
             .join(
                 UserPushToken,
@@ -1469,10 +1450,20 @@ async def send_message(
             )
         )
     ).all()
+    sender_is_student = (
+        current_user.role == "student" and current_user.account_type == "student"
+    )
+    outside_working_hours = not is_within_working_hours()
     offline_recipients = [
         (tok, bool(hide_previews))
-        for uid, tok, hide_previews in push_rows
+        for uid, tok, hide_previews, acct_type, role, silence_after_hours in push_rows
         if not chat_realtime_manager.is_user_connected(uid)
+        and not (
+            sender_is_student
+            and outside_working_hours
+            and bool(silence_after_hours)
+            and (acct_type == "faculty" or role in ("staff", "head", "super_admin"))
+        )
     ]
     if offline_recipients:
         push_payloads = build_expo_push_messages(

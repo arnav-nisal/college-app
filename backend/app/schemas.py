@@ -50,6 +50,7 @@ class UserOut(BaseModel):
     bio: str | None = None
     dm_enabled: bool
     hide_notification_previews: bool = False
+    silence_student_notifications_after_hours: bool = False
     is_profile_complete: bool
     created_at: datetime
     updated_at: datetime
@@ -99,6 +100,10 @@ class OnboardingRequest(BaseModel):
     )
     dm_enabled: bool | None = Field(
         default=None, description="Whether direct messaging is enabled"
+    )
+    silence_student_notifications_after_hours: bool | None = Field(
+        default=None,
+        description="Silence student push notifications outside Mon–Fri 9 AM–5 PM IST",
     )
     faculty_category: Literal["teaching", "non_teaching", "leadership"] | None = Field(
         default=None, description="Faculty category"

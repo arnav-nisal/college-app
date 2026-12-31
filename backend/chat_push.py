@@ -1,7 +1,9 @@
 from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from sqlalchemy import delete
@@ -13,6 +15,20 @@ from app.models import UserPushToken
 logger = logging.getLogger(__name__)
 
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
+
+try:
+    IST_TZ = ZoneInfo("Asia/Kolkata")
+except ZoneInfoNotFoundError:
+    IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def is_within_working_hours(now: datetime | None = None) -> bool:
+    """Return True if timestamp falls within Mon–Fri 09:00–17:00 IST."""
+    current = now if now is not None else datetime.now(IST_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(IST_TZ)
+    return current.weekday() < 5 and 9 <= current.hour < 17
 
 
 def build_expo_push_messages(

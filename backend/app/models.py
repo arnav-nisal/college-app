@@ -57,6 +57,9 @@ class User(Base):
     hide_notification_previews: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False
     )
+    silence_student_notifications_after_hours: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     is_profile_complete: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
