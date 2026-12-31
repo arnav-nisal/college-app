@@ -1077,13 +1077,10 @@ async def create_group_or_broadcast(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if (
-        body.type == "broadcast"
-        and current_user.role not in FACULTY_ADMIN_ROLES
-    ):
+    if current_user.role not in FACULTY_ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only faculty or admins can create broadcast channels",
+            detail="Only faculty or admins can create groups or broadcast channels",
         )
 
     other_ids = set(body.member_ids) | set(body.poster_ids)

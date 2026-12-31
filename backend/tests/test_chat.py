@@ -138,7 +138,22 @@ async def test_broadcast_write_lock_blocks_regular_student(client, test_db):
         role="head",
     )
 
-    # Student cannot create a broadcast channel
+    # Student cannot create a group or broadcast channel
+    denied_group = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "group",
+            "title": "Unofficial Group",
+            "member_ids": [str(staff.id)],
+        },
+        headers=h_student,
+    )
+    assert denied_group.status_code == 403
+    assert (
+        denied_group.json()["detail"]
+        == "Only faculty or admins can create groups or broadcast channels"
+    )
+
     denied_create = await client.post(
         "/chat/conversations/group",
         json={
@@ -149,6 +164,10 @@ async def test_broadcast_write_lock_blocks_regular_student(client, test_db):
         headers=h_student,
     )
     assert denied_create.status_code == 403
+    assert (
+        denied_create.json()["detail"]
+        == "Only faculty or admins can create groups or broadcast channels"
+    )
 
     # Head creates broadcast channel with student as regular member
     created = await client.post(
@@ -205,7 +224,7 @@ async def test_broadcast_write_lock_blocks_regular_student(client, test_db):
 async def test_group_envelope_encryption_replies_and_pagination(client, test_db):
     """4. Unified 2-tier envelope encryption, AAD tamper protection, reply_to hydration, and pagination."""
     s1, h1 = await _create_user(
-        test_db, email="2024030@despu.edu.in", full_name="Member One"
+        test_db, email="prof.group@despu.edu.in", full_name="Member One", role="staff"
     )
     s2, h2 = await _create_user(
         test_db, email="2024031@despu.edu.in", full_name="Member Two"
@@ -617,7 +636,7 @@ async def test_safety_report_validation_duplicate_self_and_rate_limit(
 ):
     """Safety report rejects invalid category, <30 chars, self-report, non-member, duplicate, and >2/7d."""
     alice, h_alice = await _create_user(
-        test_db, email="2024055@despu.edu.in", full_name="Alice Safety"
+        test_db, email="prof.safety@despu.edu.in", full_name="Alice Safety", role="staff"
     )
     bob, h_bob = await _create_user(
         test_db, email="2024056@despu.edu.in", full_name="Bob Safety"
@@ -785,7 +804,9 @@ def test_websocket_auth_rejection_and_live_fanout(tmp_path):
                         "name": f"User {token}",
                     },
                 )
-                r1 = tc.post("/auth/google", json={"id_token": "2024501"})
+                r1 = tc.post(
+                    "/auth/google", json={"id_token": "prof.ws", "portal": "faculty"}
+                )
                 r2 = tc.post("/auth/google", json={"id_token": "2024502"})
                 assert r1.status_code == 200 and r2.status_code == 200
                 t1 = r1.json()["access_token"]
@@ -947,7 +968,7 @@ async def test_user_search_endpoint(client, test_db):
 async def test_delete_message_scope_me_hides_only_for_caller(client, test_db):
     """DELETE /chat/messages/{id}?scope=me hides message only for the caller."""
     alice, h_alice = await _create_user(
-        test_db, email="2024300@despu.edu.in", full_name="Alice Del"
+        test_db, email="prof.del@despu.edu.in", full_name="Alice Del", role="staff"
     )
     bob, h_bob = await _create_user(
         test_db, email="2024301@despu.edu.in", full_name="Bob Del"
@@ -1136,7 +1157,9 @@ def test_websocket_receives_message_deleted_event(tmp_path):
                         "name": f"User {token}",
                     },
                 )
-                r1 = tc.post("/auth/google", json={"id_token": "2024601"})
+                r1 = tc.post(
+                    "/auth/google", json={"id_token": "prof.delws", "portal": "faculty"}
+                )
                 r2 = tc.post("/auth/google", json={"id_token": "2024602"})
                 t1 = r1.json()["access_token"]
                 t2 = r2.json()["access_token"]
@@ -1182,7 +1205,7 @@ async def test_push_tokens_and_privacy_preserving_dispatch(
 ):
     """Push notifications show previews by default for DMs/Groups and mask when hide_notification_previews=True."""
     alice, h_alice = await _create_user(
-        test_db, email="2024400@despu.edu.in", full_name="Alice Push"
+        test_db, email="prof.push@despu.edu.in", full_name="Alice Push", role="staff"
     )
     bob, h_bob = await _create_user(
         test_db, email="2024401@despu.edu.in", full_name="Bob Push"
@@ -1741,8 +1764,12 @@ async def test_reactions_everywhere_and_deleted_guard(client, test_db, monkeypat
     grp = (
         await client.post(
             "/chat/conversations/group",
-            json={"type": "group", "title": "Project", "member_ids": [str(stu1.id)]},
-            headers=h_stu2,
+            json={
+                "type": "group",
+                "title": "Project",
+                "member_ids": [str(stu1.id), str(stu2.id)],
+            },
+            headers=h_hod,
         )
     ).json()
     gmsg = (
@@ -1805,6 +1832,9 @@ async def test_group_whatsapp_admins_broadcast_members_and_mute(
     prof, h_prof = await _create_user(
         test_db, email="prof.it@despu.edu.in", full_name="Prof IT", role="staff"
     )
+    lead, h_lead = await _create_user(
+        test_db, email="lead.it@despu.edu.in", full_name="Lead IT", role="staff"
+    )
     s1, h_s1 = await _create_user(
         test_db, email="2024701@despu.edu.in", full_name="Alice Group"
     )
@@ -1815,12 +1845,12 @@ async def test_group_whatsapp_admins_broadcast_members_and_mute(
         test_db, email="2024703@despu.edu.in", full_name="Charlie Group"
     )
 
-    # 1. Group: s1 creates with s2. s2 (member) cannot add/remove; s1 promotes s2 -> admin; s2 adds s3!
+    # 1. Group: lead (faculty) creates with s2. s2 (member) cannot add/remove; lead promotes s2 -> admin; s2 adds s3!
     grp = (
         await client.post(
             "/chat/conversations/group",
             json={"type": "group", "title": "Hackathon", "member_ids": [str(s2.id)]},
-            headers=h_s1,
+            headers=h_lead,
         )
     ).json()
     gid = grp["id"]
@@ -1835,11 +1865,11 @@ async def test_group_whatsapp_admins_broadcast_members_and_mute(
     promo = await client.patch(
         f"/chat/conversations/{gid}/members/{s2.id}",
         json={"role": "admin"},
-        headers=h_s1,
+        headers=h_lead,
     )
     assert promo.status_code == 200
     assert {m["user_id"]: m["role"] for m in promo.json()["members"]} == {
-        str(s1.id): "admin",
+        str(lead.id): "admin",
         str(s2.id): "admin",
     }
 
@@ -1874,31 +1904,31 @@ async def test_group_whatsapp_admins_broadcast_members_and_mute(
     await client.post(
         f"/chat/conversations/{gid}/messages",
         json={"plaintext": "Hello team"},
-        headers=h_s1,
+        headers=h_lead,
     )
     assert len(captured_pushes) == 1
     assert [p["to"] for p in captured_pushes[0]] == ["ExponentPushToken[s2-token]"]
 
-    # s1 demotes s2, then cannot demote self (last admin)
+    # lead demotes s2, then cannot demote self (last admin)
     demote_s2 = await client.patch(
         f"/chat/conversations/{gid}/members/{s2.id}",
         json={"role": "member"},
-        headers=h_s1,
+        headers=h_lead,
     )
     assert demote_s2.status_code == 200
     demote_last = await client.patch(
-        f"/chat/conversations/{gid}/members/{s1.id}",
+        f"/chat/conversations/{gid}/members/{lead.id}",
         json={"role": "member"},
-        headers=h_s1,
+        headers=h_lead,
     )
     assert demote_last.status_code == 400
 
-    # s1 (last admin) leaves -> oldest remaining member gets auto-promoted to admin
-    leave_s1 = await client.delete(
-        f"/chat/conversations/{gid}/members/{s1.id}",
-        headers=h_s1,
+    # lead (last admin) leaves -> oldest remaining member gets auto-promoted to admin
+    leave_lead = await client.delete(
+        f"/chat/conversations/{gid}/members/{lead.id}",
+        headers=h_lead,
     )
-    assert leave_s1.status_code == 200
+    assert leave_lead.status_code == 200
     remaining_members = (
         await client.get(f"/chat/conversations/{gid}/members", headers=h_s2)
     ).json()["members"]

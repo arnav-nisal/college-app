@@ -302,7 +302,8 @@ export default function MessagesScreen() {
     dmsRef.current = dms;
   }, [groups, dms]);
 
-  const isFacultyOrAdmin =
+  const canCreateGroups =
+    user?.account_type === "faculty" ||
     user?.role === "staff" ||
     user?.role === "head" ||
     user?.role === "admin" ||
@@ -573,7 +574,7 @@ export default function MessagesScreen() {
 
   const openComposeModal = () => {
     triggerLightHaptic();
-    setComposeMode(activeTab === "dms" ? "dm" : "group");
+    setComposeMode(!canCreateGroups || activeTab === "dms" ? "dm" : "group");
     setGroupTitle("");
     setUserSearchText("");
     setSelectedMembers([]);
@@ -582,6 +583,7 @@ export default function MessagesScreen() {
   };
 
   const handleComposeModeSwitch = (mode: ComposeMode) => {
+    if (!canCreateGroups && mode !== "dm") return;
     if (mode === composeMode) return;
     triggerSelectionHaptic();
     setComposeMode(mode);
@@ -643,6 +645,7 @@ export default function MessagesScreen() {
   };
 
   const handleCreateGroupOrBroadcast = async () => {
+    if (!canCreateGroups) return;
     triggerLightHaptic();
     setComposeError(null);
     const trimmedTitle = groupTitle.trim();
@@ -959,7 +962,9 @@ export default function MessagesScreen() {
               </Text>
               <Text style={styles.emptySubtitle}>
                 {activeTab === "groups"
-                  ? "Create a class group or wait for official faculty broadcasts."
+                  ? canCreateGroups
+                    ? "Create a class group or official broadcast to get started."
+                    : "Faculty-created groups and official broadcasts will appear here."
                   : "Tap the compose button above to start an encrypted conversation."}
               </Text>
             </Animated.View>
@@ -1000,8 +1005,10 @@ export default function MessagesScreen() {
                 >
                   <Text style={styles.modalCancelText}>Cancel</Text>
                 </Pressable>
-                <Text style={styles.modalTitle}>New Conversation</Text>
-                {composeMode !== "dm" ? (
+                <Text style={styles.modalTitle}>
+                  {canCreateGroups ? "New Conversation" : "New Direct Message"}
+                </Text>
+                {canCreateGroups && composeMode !== "dm" ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Create conversation"
@@ -1027,44 +1034,44 @@ export default function MessagesScreen() {
                 )}
               </View>
 
-              <View style={styles.composeModeRow}>
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.modeChip,
-                    composeMode === "dm" && styles.modeChipActive,
-                    pressed && composeMode !== "dm" && styles.chipPressed,
-                  ]}
-                  onPress={() => handleComposeModeSwitch("dm")}
-                >
-                  <Text
-                    style={[
-                      styles.modeChipText,
-                      composeMode === "dm" && styles.modeChipTextActive,
+              {canCreateGroups && (
+                <View style={styles.composeModeRow}>
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.modeChip,
+                      composeMode === "dm" && styles.modeChipActive,
+                      pressed && composeMode !== "dm" && styles.chipPressed,
                     ]}
+                    onPress={() => handleComposeModeSwitch("dm")}
                   >
-                    Direct Message
-                  </Text>
-                </Pressable>
+                    <Text
+                      style={[
+                        styles.modeChipText,
+                        composeMode === "dm" && styles.modeChipTextActive,
+                      ]}
+                    >
+                      Direct Message
+                    </Text>
+                  </Pressable>
 
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.modeChip,
-                    composeMode === "group" && styles.modeChipActive,
-                    pressed && composeMode !== "group" && styles.chipPressed,
-                  ]}
-                  onPress={() => handleComposeModeSwitch("group")}
-                >
-                  <Text
-                    style={[
-                      styles.modeChipText,
-                      composeMode === "group" && styles.modeChipTextActive,
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.modeChip,
+                      composeMode === "group" && styles.modeChipActive,
+                      pressed && composeMode !== "group" && styles.chipPressed,
                     ]}
+                    onPress={() => handleComposeModeSwitch("group")}
                   >
-                    Group
-                  </Text>
-                </Pressable>
+                    <Text
+                      style={[
+                        styles.modeChipText,
+                        composeMode === "group" && styles.modeChipTextActive,
+                      ]}
+                    >
+                      Group
+                    </Text>
+                  </Pressable>
 
-                {isFacultyOrAdmin && (
                   <Pressable
                     style={({ pressed }) => [
                       styles.modeChip,
@@ -1085,8 +1092,8 @@ export default function MessagesScreen() {
                       Broadcast
                     </Text>
                   </Pressable>
-                )}
-              </View>
+                </View>
+              )}
 
               {composeError && (
                 <Animated.View
@@ -1105,7 +1112,7 @@ export default function MessagesScreen() {
                 </Animated.View>
               )}
 
-              {composeMode !== "dm" && (
+              {canCreateGroups && composeMode !== "dm" && (
                 <View style={styles.groupTitleSection}>
                   <TextInput
                     style={styles.modalInput}
@@ -1190,7 +1197,7 @@ export default function MessagesScreen() {
                         ]}
                         disabled={composeSubmitting}
                         onPress={() => {
-                          if (composeMode === "dm") {
+                          if (!canCreateGroups || composeMode === "dm") {
                             void handleSelectDmUser(target);
                           } else {
                             toggleMemberSelection(target);
@@ -1253,7 +1260,7 @@ export default function MessagesScreen() {
                         </View>
 
                         <View style={styles.userRowRight}>
-                          {composeMode === "dm" ? (
+                          {!canCreateGroups || composeMode === "dm" ? (
                             <Ionicons
                               name="chatbubble-outline"
                               size={18}
