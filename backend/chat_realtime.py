@@ -37,7 +37,6 @@ class ChatRealtimeManager:
         self._conversation_sockets: dict[UUID, set[WebSocket]] = {}
         self._last_presence_refresh: dict[UUID, float] = {}
         self._last_typing_publish: dict[tuple[UUID, UUID], float] = {}
-        self._local_rate_limits: dict[str, tuple[int, float]] = {}
 
     @property
     def realtime_mode(self) -> str:
@@ -73,32 +72,6 @@ class ChatRealtimeManager:
             except Exception as exc:
                 logger.warning("Failed to batch-check Redis presence: %s", exc)
         return online
-
-    async def check_rate_limit(
-        self, key: str, limit: int, window_seconds: int
-    ) -> bool:
-        """Increment fixed-window counter via Redis INCR+EXPIRE or in-memory fallback."""
-        if self._redis is not None:
-            try:
-                count = await self._redis.incr(key)
-                if count == 1:
-                    await self._redis.expire(key, window_seconds)
-                return int(count) <= limit
-            except Exception as exc:
-                logger.warning(
-                    "Redis rate-limit check failed (%s); falling back to memory",
-                    exc,
-                )
-
-        now = time.monotonic()
-        current = self._local_rate_limits.get(key)
-        if current is None or now >= current[1]:
-            self._local_rate_limits[key] = (1, now + window_seconds)
-            return True
-
-        next_count = current[0] + 1
-        self._local_rate_limits[key] = (next_count, current[1])
-        return next_count <= limit
 
     async def startup(self) -> None:
         """Initialize Redis client and background Pub/Sub listener when REDIS_URL is set."""
@@ -195,6 +168,10 @@ class ChatRealtimeManager:
             if not user_socks:
                 self._user_sockets.pop(user_id, None)
                 self._last_presence_refresh.pop(user_id, None)
+                for key in [
+                    k for k in self._last_typing_publish if k[0] == user_id
+                ]:
+                    self._last_typing_publish.pop(key, None)
                 user_now_offline = True
 
         conv_set = self._socket_conversations.pop(websocket, set())
@@ -206,6 +183,18 @@ class ChatRealtimeManager:
                     self._conversation_sockets.pop(conv_id, None)
 
         return user_now_offline
+
+    async def handle_disconnect(
+        self, websocket: WebSocket, user_id: UUID
+    ) -> None:
+        """Disconnect a socket and broadcast offline cleanup if it was the user's last."""
+        is_now_offline = self.disconnect(websocket, user_id)
+        if is_now_offline:
+            await asyncio.gather(
+                self.clear_presence(user_id),
+                self.broadcast_presence_to_dm_peers(user_id, False),
+            )
+            self._user_dm_conversations.pop(user_id, None)
 
     async def clear_presence(self, user_id: UUID) -> None:
         """Immediately clear online:{user_id} in Redis when last socket closes."""
@@ -342,7 +331,6 @@ class ChatRealtimeManager:
             if event_type
             in (
                 "typing",
-                "user_dm_status",
                 "presence_update",
                 "conversation_read",
             )
@@ -361,10 +349,10 @@ class ChatRealtimeManager:
             try:
                 await ws.send_json(event)
             except Exception:
-                # Drop broken socket cleanly
+                # Drop broken socket cleanly and run offline cleanup if last socket
                 for uid, user_socks in list(self._user_sockets.items()):
                     if ws in user_socks:
-                        self.disconnect(ws, uid)
+                        await self.handle_disconnect(ws, uid)
                         break
 
 
@@ -491,12 +479,4 @@ async def chat_websocket(
     except WebSocketDisconnect:
         pass
     finally:
-        is_now_offline = chat_realtime_manager.disconnect(websocket, user.id)
-        if is_now_offline:
-            await asyncio.gather(
-                chat_realtime_manager.clear_presence(user.id),
-                chat_realtime_manager.broadcast_presence_to_dm_peers(
-                    user.id, False
-                ),
-            )
-            chat_realtime_manager._user_dm_conversations.pop(user.id, None)
+        await chat_realtime_manager.handle_disconnect(websocket, user.id)

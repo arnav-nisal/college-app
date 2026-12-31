@@ -120,6 +120,8 @@ async def init_db() -> None:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dm_pair_key VARCHAR;",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_conversations_dm_pair_key ON conversations (dm_pair_key) WHERE dm_pair_key IS NOT NULL;",
                 "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS encrypted_dek TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS dek_nonce TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE conversations DROP COLUMN IF EXISTS is_e2ee;",
@@ -133,6 +135,7 @@ async def init_db() -> None:
                     PRIMARY KEY (conversation_id, user_id)
                 );
                 """,
+                "CREATE INDEX IF NOT EXISTS ix_conversation_members_user_id ON conversation_members (user_id);",
                 """
                 CREATE TABLE IF NOT EXISTS messages (
                     id UUID PRIMARY KEY,
@@ -196,6 +199,7 @@ async def init_db() -> None:
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 """,
+                "CREATE INDEX IF NOT EXISTS ix_user_push_tokens_user_id ON user_push_tokens (user_id);",
                 """
                 CREATE TABLE IF NOT EXISTS message_reports (
                     id UUID PRIMARY KEY,

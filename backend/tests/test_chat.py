@@ -38,12 +38,10 @@ def _configure_chat_test_env(monkeypatch):
     chat_realtime_manager._conversation_sockets.clear()
     chat_realtime_manager._last_presence_refresh.clear()
     chat_realtime_manager._last_typing_publish.clear()
-    chat_realtime_manager._local_rate_limits.clear()
     yield
     chat_realtime_manager._user_sockets.clear()
     chat_realtime_manager._socket_conversations.clear()
     chat_realtime_manager._conversation_sockets.clear()
-    chat_realtime_manager._local_rate_limits.clear()
 
 
 async def _create_user(
@@ -73,8 +71,10 @@ async def _create_user(
 
 
 @pytest.mark.asyncio
-async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
-    """2. Faculty dm_enabled=False does NOT block student DM creation (always allowed)."""
+async def test_legacy_dm_enabled_false_does_not_block_student_dm_creation(
+    client, test_db
+):
+    """2. Legacy /chat/settings/dm is removed (404/405) and dm_enabled=False never blocks student DMs."""
     student, h_student = await _create_user(
         test_db, email="2024010@despu.edu.in", full_name="Student One"
     )
@@ -83,17 +83,16 @@ async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
         email="prof.mehta@despu.edu.in",
         full_name="Prof Mehta",
         role="staff",
-        dm_enabled=True,
+        dm_enabled=False,
     )
 
-    # Faculty sets dm_enabled=False (legacy field kept for backward compat)
-    toggle_off = await client.patch(
+    # Dead PATCH /chat/settings/dm route is removed
+    removed = await client.patch(
         "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
     )
-    assert toggle_off.status_code == 200
-    assert toggle_off.json()["dm_enabled"] is False
+    assert removed.status_code in (404, 405)
 
-    # Student DM creation is NOT blocked even when dm_enabled=False
+    # Student DM creation succeeds even when faculty has legacy dm_enabled=False in DB
     allowed = await client.post(
         "/chat/conversations/dm",
         json={"recipient_id": str(faculty.id)},
@@ -111,11 +110,7 @@ async def test_faculty_dm_disabled_blocks_student_dm_creation(client, test_db):
     )
     assert groups_tab.json()["conversations"] == []
 
-    # Re-enabling dm_enabled also continues to return the same DM
-    toggle_on = await client.patch(
-        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
-    )
-    assert toggle_on.status_code == 200
+    # Subsequent DM lookup returns the exact same conversation
     allowed_again = await client.post(
         "/chat/conversations/dm",
         json={"recipient_id": str(faculty.id)},
@@ -1456,19 +1451,19 @@ async def test_ws_disconnect_clears_presence_immediately(test_db):
 
 
 @pytest.mark.asyncio
-async def test_existing_dm_blocked_when_faculty_disables_student_dms(
-    client, test_db, monkeypatch
+async def test_legacy_dm_enabled_false_allows_sending_in_existing_dm(
+    client, test_db
 ):
-    """Setting dm_enabled=False does NOT block new messages in existing student-faculty DMs (201)."""
+    """Student can send messages in an existing DM even if faculty has legacy dm_enabled=False."""
     student, h_student = await _create_user(
         test_db, email="2024420@despu.edu.in", full_name="Student DM"
     )
-    faculty, h_faculty = await _create_user(
+    faculty, _ = await _create_user(
         test_db,
         email="dr.sharma@despu.edu.in",
         full_name="Dr Sharma",
         role="staff",
-        dm_enabled=True,
+        dm_enabled=False,
     )
 
     dm_res = await client.post(
@@ -1481,64 +1476,14 @@ async def test_existing_dm_blocked_when_faculty_disables_student_dms(
     conv_id = dm_data["id"]
     assert dm_data["peer_user_id"] == str(faculty.id)
     assert dm_data["peer_account_type"] == "faculty"
-    assert dm_data["peer_dm_enabled"] is True
+    assert dm_data["peer_dm_enabled"] is False
 
-    msg_payload = {"plaintext": "Hello professor"}
-
-    # Student can send initially
-    ok1 = await client.post(
+    msg_res = await client.post(
         f"/chat/conversations/{conv_id}/messages",
-        json=msg_payload,
+        json={"plaintext": "Hello professor"},
         headers=h_student,
     )
-    assert ok1.status_code == 201
-
-    published_events: list[dict] = []
-
-    async def capture_publish(event: dict) -> None:
-        published_events.append(event)
-
-    monkeypatch.setattr(chat_realtime_manager, "publish_event", capture_publish)
-
-    # Faculty sets dm_enabled=False -> still emits user_dm_status event for backward compat
-    off_res = await client.patch(
-        "/chat/settings/dm", json={"dm_enabled": False}, headers=h_faculty
-    )
-    assert off_res.status_code == 200
-    assert any(
-        ev.get("type") == "user_dm_status"
-        and ev.get("conversation_id") == conv_id
-        and ev.get("user_id") == str(faculty.id)
-        and ev.get("dm_enabled") is False
-        for ev in published_events
-    )
-
-    # Student sending in existing DM is NOT blocked even when dm_enabled=False
-    still_allowed = await client.post(
-        f"/chat/conversations/{conv_id}/messages",
-        json=msg_payload,
-        headers=h_student,
-    )
-    assert still_allowed.status_code == 201
-
-    # Faculty re-enables DMs -> student can continue sending
-    on_res = await client.patch(
-        "/chat/settings/dm", json={"dm_enabled": True}, headers=h_faculty
-    )
-    assert on_res.status_code == 200
-    assert any(
-        ev.get("type") == "user_dm_status"
-        and ev.get("conversation_id") == conv_id
-        and ev.get("dm_enabled") is True
-        for ev in published_events
-    )
-
-    ok2 = await client.post(
-        f"/chat/conversations/{conv_id}/messages",
-        json=msg_payload,
-        headers=h_student,
-    )
-    assert ok2.status_code == 201
+    assert msg_res.status_code == 201
 
 
 @pytest.mark.asyncio
@@ -2161,6 +2106,256 @@ async def test_silence_student_notifications_after_hours_push_dispatch(
     assert msg_working.status_code == 201
     assert len(dispatched) == 3
     assert dispatched[2][0]["to"] == "ExponentPushToken[fac1-quiet]"
+
+
+@pytest.mark.asyncio
+async def test_privacy_settings_ignores_quiet_hours_for_students(client, test_db):
+    """Students cannot toggle silence_student_notifications_after_hours via PATCH /chat/settings/privacy."""
+    _, h_stu = await _create_user(
+        test_db, email="2024910@despu.edu.in", full_name="Student Privacy"
+    )
+    res = await client.patch(
+        "/chat/settings/privacy",
+        json={
+            "hide_notification_previews": True,
+            "silence_student_notifications_after_hours": True,
+        },
+        headers=h_stu,
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "hide_notification_previews": True,
+        "silence_student_notifications_after_hours": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_silence_after_hours_mixed_group(client, test_db, monkeypatch):
+    """In a mixed group outside working hours, only quiet-hours faculty are silenced."""
+    sender_stu, h_sender = await _create_user(
+        test_db, email="2024920@despu.edu.in", full_name="Sender Student"
+    )
+    peer_stu, h_peer = await _create_user(
+        test_db, email="2024921@despu.edu.in", full_name="Peer Student"
+    )
+    quiet_fac, h_quiet = await _create_user(
+        test_db, email="quiet.fac@despu.edu.in", full_name="Quiet Fac", role="staff"
+    )
+    normal_fac, h_normal = await _create_user(
+        test_db, email="normal.fac@despu.edu.in", full_name="Normal Fac", role="staff"
+    )
+
+    for headers, tok in (
+        (h_peer, "ExponentPushToken[peer-stu]"),
+        (h_quiet, "ExponentPushToken[quiet-fac]"),
+        (h_normal, "ExponentPushToken[normal-fac]"),
+    ):
+        await client.put(
+            "/chat/push-token",
+            json={"expo_push_token": tok, "platform": "android"},
+            headers=headers,
+        )
+
+    await client.patch(
+        "/chat/settings/privacy",
+        json={"silence_student_notifications_after_hours": True},
+        headers=h_quiet,
+    )
+
+    grp_id = (
+        await client.post(
+            "/chat/conversations/group",
+            json={
+                "type": "group",
+                "title": "Mixed Group",
+                "member_ids": [str(sender_stu.id), str(peer_stu.id), str(quiet_fac.id)],
+            },
+            headers=h_normal,
+        )
+    ).json()["id"]
+
+    dispatched: list[list[dict]] = []
+
+    async def fake_send(messages: list[dict], **kwargs) -> list[dict]:
+        dispatched.append(messages)
+        return []
+
+    monkeypatch.setattr(chat_routes, "send_expo_push_notifications", fake_send)
+    monkeypatch.setattr(chat_routes, "is_within_working_hours", lambda: False)
+
+    msg = await client.post(
+        f"/chat/conversations/{grp_id}/messages",
+        json={"plaintext": "Late question in group"},
+        headers=h_sender,
+    )
+    assert msg.status_code == 201
+    assert len(dispatched) == 1
+    recipients = {p["to"] for p in dispatched[0]}
+    assert recipients == {
+        "ExponentPushToken[peer-stu]",
+        "ExponentPushToken[normal-fac]",
+    }
+
+
+@pytest.mark.asyncio
+async def test_group_and_broadcast_poster_ids_validation(client, test_db):
+    """Groups reject poster_ids (422) and broadcasts reject student poster_ids (400)."""
+    _, h_fac = await _create_user(
+        test_db, email="creator.fac@despu.edu.in", full_name="Creator Fac", role="staff"
+    )
+    student, _ = await _create_user(
+        test_db, email="2024930@despu.edu.in", full_name="Not A Poster"
+    )
+
+    grp_bad = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "group",
+            "title": "Bad Group",
+            "poster_ids": [str(student.id)],
+        },
+        headers=h_fac,
+    )
+    assert grp_bad.status_code == 422
+
+    bcast_bad = await client.post(
+        "/chat/conversations/group",
+        json={
+            "type": "broadcast",
+            "title": "Bad Broadcast",
+            "poster_ids": [str(student.id)],
+        },
+        headers=h_fac,
+    )
+    assert bcast_bad.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_expo_push_survives_failed_batch(monkeypatch):
+    """A network failure in batch 1 must not drop batch 2."""
+    import chat_push
+
+    calls = 0
+
+    class OkResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"data": [{"status": "ok", "id": "t2"}]}
+
+    async def fake_post(self, url, json=None, headers=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise chat_push.httpx.ConnectError("transient failure")
+        return OkResponse()
+
+    monkeypatch.setattr(chat_push.httpx.AsyncClient, "post", fake_post)
+    msgs = [
+        {"to": f"ExponentPushToken[u{i}]", "title": "T", "body": "B"}
+        for i in range(105)
+    ]
+    tickets = await chat_push.send_expo_push_notifications(msgs)
+    assert calls == 2
+    assert len(tickets) == 1
+
+
+@pytest.mark.asyncio
+async def test_dm_pair_key_canonical_and_idempotent(client, test_db):
+    """Opening a DM from either side reuses the same row and stores sorted dm_pair_key."""
+    u1, h1 = await _create_user(
+        test_db, email="2024940@despu.edu.in", full_name="Pair One"
+    )
+    u2, h2 = await _create_user(
+        test_db, email="2024941@despu.edu.in", full_name="Pair Two"
+    )
+    dm_a = await client.post(
+        "/chat/conversations/dm", json={"recipient_id": str(u2.id)}, headers=h1
+    )
+    dm_b = await client.post(
+        "/chat/conversations/dm", json={"recipient_id": str(u1.id)}, headers=h2
+    )
+    assert dm_a.status_code == 200 and dm_b.status_code == 200
+    assert dm_a.json()["id"] == dm_b.json()["id"]
+
+    conv = (
+        await test_db.execute(
+            select(Conversation).where(Conversation.id == UUID(dm_a.json()["id"]))
+        )
+    ).scalar_one()
+    expected_key = f"{min(str(u1.id), str(u2.id))}:{max(str(u1.id), str(u2.id))}"
+    assert conv.dm_pair_key == expected_key
+
+
+@pytest.mark.asyncio
+async def test_admin_reports_pagination_limit_and_before(client, test_db):
+    """GET /chat/admin/reports honors limit and before cursor pagination."""
+    fac, h_fac = await _create_user(
+        test_db, email="rep.fac@despu.edu.in", full_name="Rep Fac", role="staff"
+    )
+    stu, h_stu = await _create_user(
+        test_db, email="2024950@despu.edu.in", full_name="Rep Stu"
+    )
+    _, h_super = await _create_user(
+        test_db, email="rep.admin@despu.edu.in", full_name="Rep Admin", role="super_admin"
+    )
+
+    grp_id = (
+        await client.post(
+            "/chat/conversations/group",
+            json={"type": "group", "title": "Paginate Rep", "member_ids": [str(stu.id)]},
+            headers=h_fac,
+        )
+    ).json()["id"]
+
+    now = datetime.now(timezone.utc)
+    from chat_crypto import encrypt_report_snapshot
+    from uuid import uuid4
+
+    for idx in range(3):
+        msg_id = (
+            await client.post(
+                f"/chat/conversations/{grp_id}/messages",
+                json={"plaintext": f"Reportable message {idx}"},
+                headers=h_fac,
+            )
+        ).json()["id"]
+        rid = uuid4()
+        ct, nonce = encrypt_report_snapshot(str(rid), f"Reportable message {idx}")
+        test_db.add(
+            MessageReport(
+                id=rid,
+                reporter_id=stu.id,
+                reported_user_id=fac.id,
+                conversation_id=UUID(grp_id),
+                message_id=UUID(msg_id),
+                category="harassment_bullying",
+                reason_text="Repeated harassment report entry for pagination testing.",
+                snapshot_ciphertext=ct,
+                snapshot_nonce=nonce,
+                status="pending",
+                created_at=now - timedelta(minutes=3 - idx),
+            )
+        )
+    await test_db.commit()
+
+    page1 = await client.get("/chat/admin/reports?limit=2", headers=h_super)
+    assert page1.status_code == 200
+    r1 = page1.json()["reports"]
+    assert len(r1) == 2
+    assert r1[0]["snapshot_plaintext"] == "Reportable message 2"
+    assert r1[1]["snapshot_plaintext"] == "Reportable message 1"
+
+    page2 = await client.get(
+        "/chat/admin/reports",
+        params={"limit": 2, "before": r1[-1]["created_at"]},
+        headers=h_super,
+    )
+    assert page2.status_code == 200
+    r2 = page2.json()["reports"]
+    assert len(r2) == 1
+    assert r2[0]["snapshot_plaintext"] == "Reportable message 0"
 
 
 

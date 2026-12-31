@@ -65,14 +65,6 @@ class UserSearchListOut(BaseModel):
     users: list[UserSearchResultOut]
 
 
-class DmSettingsPatchRequest(BaseModel):
-    dm_enabled: bool
-
-
-class DmSettingsOut(BaseModel):
-    dm_enabled: bool
-
-
 class PrivacySettingsPatchRequest(BaseModel):
     hide_notification_previews: bool | None = None
     silence_student_notifications_after_hours: bool | None = None
@@ -597,68 +589,32 @@ async def search_chat_users(
     )
 
 
-async def broadcast_dm_status_for_user(
-    db: AsyncSession, user: User
-) -> None:
-    """Broadcast a faculty user's updated dm_enabled status to their DM peers."""
-    if user.account_type != "faculty" and user.role == "student":
-        return
-
-    dm_conv_ids = list(
-        (
-            await db.execute(
-                select(Conversation.id)
-                .join(
-                    ConversationMember,
-                    ConversationMember.conversation_id == Conversation.id,
-                )
-                .where(
-                    Conversation.type == "dm",
-                    ConversationMember.user_id == user.id,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for conv_id in dm_conv_ids:
-        await chat_realtime_manager.publish_event(
-            {
-                "type": "user_dm_status",
-                "conversation_id": str(conv_id),
-                "user_id": str(user.id),
-                "dm_enabled": bool(user.dm_enabled),
-            }
-        )
-
-
-@router.patch("/settings/dm", response_model=DmSettingsOut)
-async def update_dm_settings(
-    body: DmSettingsPatchRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    current_user.dm_enabled = body.dm_enabled
-    await db.commit()
-    await db.refresh(current_user)
-    await broadcast_dm_status_for_user(db, current_user)
-    return DmSettingsOut(dm_enabled=current_user.dm_enabled)
-
-
 @router.patch("/settings/privacy", response_model=PrivacySettingsOut)
 async def update_privacy_settings(
     body: PrivacySettingsPatchRequest,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    if body.hide_notification_previews is not None:
+    changed = False
+    if (
+        body.hide_notification_previews is not None
+        and body.hide_notification_previews
+        != current_user.hide_notification_previews
+    ):
         current_user.hide_notification_previews = body.hide_notification_previews
-    if body.silence_student_notifications_after_hours is not None:
+        changed = True
+    if (
+        body.silence_student_notifications_after_hours is not None
+        and current_user.role in FACULTY_ADMIN_ROLES
+        and body.silence_student_notifications_after_hours
+        != current_user.silence_student_notifications_after_hours
+    ):
         current_user.silence_student_notifications_after_hours = (
             body.silence_student_notifications_after_hours
         )
-    await db.commit()
-    await db.refresh(current_user)
+        changed = True
+    if changed:
+        await db.commit()
     return PrivacySettingsOut(
         hide_notification_previews=current_user.hide_notification_previews,
         silence_student_notifications_after_hours=current_user.silence_student_notifications_after_hours,
@@ -901,30 +857,59 @@ async def get_or_create_dm(
             detail="Recipient user not found",
         )
 
-    # Locate an existing 1-on-1 DM between caller and recipient
-    caller_dm_subq = (
-        select(ConversationMember.conversation_id)
-        .join(
-            Conversation, Conversation.id == ConversationMember.conversation_id
-        )
-        .where(
-            ConversationMember.user_id == current_user.id,
-            Conversation.type == "dm",
-        )
+    # Locate an existing 1-on-1 DM between caller and recipient via canonical pair key
+    pair_key = (
+        f"{min(str(current_user.id), str(recipient.id))}:"
+        f"{max(str(current_user.id), str(recipient.id))}"
     )
-    existing_stmt = (
-        select(Conversation)
-        .join(
-            ConversationMember,
-            ConversationMember.conversation_id == Conversation.id,
+    existing_conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.dm_pair_key == pair_key)
         )
-        .where(
-            Conversation.id.in_(caller_dm_subq),
-            ConversationMember.user_id == recipient.id,
-        )
-    )
-    existing_conv = (await db.execute(existing_stmt)).scalar_one_or_none()
+    ).scalar_one_or_none()
 
+    if existing_conv is None:
+        # Legacy fallback for DM rows created before dm_pair_key existed
+        caller_dm_subq = (
+            select(ConversationMember.conversation_id)
+            .join(
+                Conversation,
+                Conversation.id == ConversationMember.conversation_id,
+            )
+            .where(
+                ConversationMember.user_id == current_user.id,
+                Conversation.type == "dm",
+            )
+        )
+        existing_stmt = (
+            select(Conversation)
+            .join(
+                ConversationMember,
+                ConversationMember.conversation_id == Conversation.id,
+            )
+            .where(
+                Conversation.id.in_(caller_dm_subq),
+                ConversationMember.user_id == recipient.id,
+            )
+            .order_by(Conversation.created_at.asc())
+            .limit(1)
+        )
+        existing_conv = (await db.execute(existing_stmt)).scalar_one_or_none()
+        if existing_conv is not None and existing_conv.dm_pair_key is None:
+            existing_conv.dm_pair_key = pair_key
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+                existing_conv = (
+                    await db.execute(
+                        select(Conversation).where(
+                            Conversation.dm_pair_key == pair_key
+                        )
+                    )
+                ).scalar_one_or_none()
+
+    created_new_dm = False
     if existing_conv is None:
         now = datetime.now(timezone.utc)
         conv_id = uuid4()
@@ -933,6 +918,7 @@ async def get_or_create_dm(
             id=conv_id,
             type="dm",
             title=None,
+            dm_pair_key=pair_key,
             encrypted_dek=encrypted_dek,
             dek_nonce=dek_nonce,
             created_by=current_user.id,
@@ -954,9 +940,20 @@ async def get_or_create_dm(
             last_read_at=now,
         )
         db.add_all([my_member, peer_member])
-        await db.commit()
-        await db.refresh(existing_conv)
+        try:
+            await db.commit()
+            created_new_dm = True
+        except IntegrityError:
+            await db.rollback()
+            existing_conv = (
+                await db.execute(
+                    select(Conversation).where(
+                        Conversation.dm_pair_key == pair_key
+                    )
+                )
+            ).scalar_one()
 
+    if created_new_dm:
         chat_realtime_manager.register_user_in_conversation(
             current_user.id, existing_conv.id, is_dm=True
         )
@@ -1083,21 +1080,36 @@ async def create_group_or_broadcast(
             detail="Only faculty or admins can create groups or broadcast channels",
         )
 
+    if body.type == "group" and body.poster_ids:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Groups only support admin and member roles",
+        )
+
     other_ids = set(body.member_ids) | set(body.poster_ids)
     other_ids.discard(current_user.id)
 
+    users_by_id: dict[UUID, User] = {}
     if other_ids:
-        found_users = set(
-            (
-                await db.execute(select(User.id).where(User.id.in_(other_ids)))
-            ).scalars().all()
-        )
-        missing = other_ids - found_users
+        found_users = (
+            await db.execute(select(User).where(User.id.in_(other_ids)))
+        ).scalars().all()
+        users_by_id = {u.id: u for u in found_users}
+        missing = other_ids - set(users_by_id)
         if missing:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="One or more specified member users were not found",
             )
+
+    poster_set = set(body.poster_ids) - {current_user.id}
+    if body.type == "broadcast":
+        for uid in poster_set:
+            if not _is_faculty_user(users_by_id[uid]):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only faculty accounts can hold poster or admin roles in broadcasts",
+                )
 
     now = datetime.now(timezone.utc)
     clean_title = body.title.strip()
@@ -1128,7 +1140,6 @@ async def create_group_or_broadcast(
     )
     members_to_add: list[ConversationMember] = [creator_member]
 
-    poster_set = set(body.poster_ids) - {current_user.id}
     for uid in poster_set:
         members_to_add.append(
             ConversationMember(
@@ -1152,7 +1163,6 @@ async def create_group_or_broadcast(
 
     db.add_all(members_to_add)
     await db.commit()
-    await db.refresh(conv)
 
     for mem in members_to_add:
         chat_realtime_manager.register_user_in_conversation(mem.user_id, conv.id)
@@ -1251,6 +1261,7 @@ async def list_messages(
                 select(Message).where(
                     Message.conversation_id == conversation_id,
                     Message.id.in_(missing_reply_ids),
+                    ~Message.id.in_(hidden_subq),
                 )
             )
         ).scalars().all()
@@ -1381,6 +1392,7 @@ async def send_message(
         .scalars()
         .all()
     )
+    online_recipients: set[UUID] = set()
     if other_member_ids:
         online_recipients = await chat_realtime_manager.get_online_user_ids(
             other_member_ids
@@ -1401,7 +1413,6 @@ async def send_message(
     db.add(msg)
     member.last_read_at = msg.created_at
     await db.commit()
-    await db.refresh(msg)
 
     reply_preview = _build_reply_preview(
         reply_parent,
@@ -1454,12 +1465,12 @@ async def send_message(
     offline_recipients = [
         (tok, bool(hide_previews))
         for uid, tok, hide_previews, acct_type, role, silence_after_hours in push_rows
-        if not chat_realtime_manager.is_user_connected(uid)
+        if uid not in online_recipients
         and not (
             sender_is_student
             and outside_working_hours
             and bool(silence_after_hours)
-            and (acct_type == "faculty" or role in ("staff", "head", "super_admin"))
+            and (acct_type == "faculty" or role in FACULTY_ADMIN_ROLES)
         )
     ]
     if offline_recipients:
@@ -1536,7 +1547,6 @@ async def delete_message(
         msg.body_ciphertext = ""
         msg.body_nonce = ""
         await db.commit()
-        await db.refresh(msg)
 
     deleted_at_val = msg.deleted_for_everyone_at
     await chat_realtime_manager.publish_event(
@@ -1755,7 +1765,11 @@ async def add_conversation_members(
         added_ids.append(uid)
 
     if added_ids:
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            return await _build_conversation_members_out(db, conv, my_member)
         for uid in added_ids:
             chat_realtime_manager.register_user_in_conversation(uid, conv.id)
         await chat_realtime_manager.publish_event(
@@ -1926,11 +1940,12 @@ async def remove_or_leave_conversation_member(
             if conv.type == "broadcast":
                 successor = next(
                     (m for m, u in remaining if _is_faculty_user(u)),
-                    remaining[0][0],
+                    None,
                 )
             else:
                 successor = remaining[0][0]
-            successor.role = "admin"
+            if successor is not None:
+                successor.role = "admin"
 
     await db.commit()
 
@@ -2004,7 +2019,6 @@ async def register_push_token(
         db.add(row)
 
     await db.commit()
-    await db.refresh(row)
     return row
 
 
@@ -2161,6 +2175,10 @@ async def report_message(
             detail="You have already reported this message.",
         )
 
+    # Serialize report-quota checks per reporter on Postgres
+    await db.execute(
+        select(User.id).where(User.id == current_user.id).with_for_update()
+    )
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(days=7)
     recent_count = (
@@ -2200,8 +2218,14 @@ async def report_message(
         created_at=now,
     )
     db.add(report)
-    await db.commit()
-    await db.refresh(report)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You have already reported this message.",
+        )
 
     reported_user = (
         await db.execute(select(User).where(User.id == msg.sender_id))
@@ -2216,6 +2240,8 @@ async def report_message(
 @router.get("/admin/reports", response_model=ReportListOut)
 async def list_reports_for_superadmin(
     status_filter: ReportStatus | None = Query(default=None, alias="status"),
+    before: datetime | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -2224,6 +2250,9 @@ async def list_reports_for_superadmin(
     stmt = select(MessageReport).order_by(MessageReport.created_at.desc())
     if status_filter is not None:
         stmt = stmt.where(MessageReport.status == status_filter)
+    if before is not None:
+        stmt = stmt.where(MessageReport.created_at < _normalize_utc(before))
+    stmt = stmt.limit(limit)
     reports = list((await db.execute(stmt)).scalars().all())
 
     user_ids = {
@@ -2294,7 +2323,6 @@ async def update_report_status(
         )
     )
     await db.commit()
-    await db.refresh(report)
 
     user_rows = (
         await db.execute(

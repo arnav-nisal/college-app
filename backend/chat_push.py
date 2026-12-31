@@ -111,10 +111,10 @@ async def send_expo_push_notifications(
     all_tickets: list[dict[str, Any]] = []
     stale_tokens: list[str] = []
 
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            for idx in range(0, len(messages), 100):
-                batch = messages[idx : idx + 100]
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for idx in range(0, len(messages), 100):
+            batch = messages[idx : idx + 100]
+            try:
                 response = await client.post(
                     EXPO_PUSH_URL,
                     json=batch,
@@ -162,8 +162,13 @@ async def send_expo_push_notifications(
                         )
                         if error_code == "DeviceNotRegistered" and msg.get("to"):
                             stale_tokens.append(str(msg["to"]))
-    except Exception as exc:
-        logger.warning("Failed to dispatch Expo push notifications: %s", exc)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to dispatch Expo push batch %d-%d: %s",
+                    idx,
+                    idx + len(batch),
+                    exc,
+                )
 
     if stale_tokens:
         await _prune_stale_tokens(stale_tokens, db=db)

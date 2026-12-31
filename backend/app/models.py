@@ -135,6 +135,9 @@ class Conversation(Base):
     )
     type: Mapped[str] = mapped_column(String, nullable=False)
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dm_pair_key: Mapped[str | None] = mapped_column(
+        String, unique=True, index=True, nullable=True
+    )
     encrypted_dek: Mapped[str] = mapped_column(Text, nullable=False)
     dek_nonce: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[uuid.UUID] = mapped_column(
@@ -157,7 +160,10 @@ class ConversationMember(Base):
         primary_key=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id"), primary_key=True
+        Uuid(as_uuid=True),
+        ForeignKey("users.id"),
+        primary_key=True,
+        index=True,
     )
     role: Mapped[str] = mapped_column(
         String, default="member", server_default="member", nullable=False
@@ -260,6 +266,7 @@ class UserPushToken(Base):
         Uuid(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
     expo_push_token: Mapped[str] = mapped_column(
         Text, unique=True, nullable=False

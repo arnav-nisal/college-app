@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -124,7 +125,14 @@ async def complete_onboarding(
             )
         current_user.is_profile_complete = True
 
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Employee ID is already claimed by another account",
+            )
         current_user = (
             await db.execute(
                 select(User)
@@ -133,10 +141,6 @@ async def complete_onboarding(
                 .execution_options(populate_existing=True)
             )
         ).scalar_one()
-        if body.dm_enabled is not None:
-            from chat_routes import broadcast_dm_status_for_user
-
-            await broadcast_dm_status_for_user(db, current_user)
         return current_user
 
     # Student onboarding path
@@ -192,7 +196,14 @@ async def complete_onboarding(
 
     current_user.is_profile_complete = True
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="College ID is already claimed by another account",
+        )
     current_user = (
         await db.execute(
             select(User)
